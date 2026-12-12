@@ -2,13 +2,136 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ChatAgent — Personal AI Messaging Console</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>ChatAgent — Personal AI Messaging App</title>
+
+  <!-- PWA & Mobile App Meta Tags -->
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ChatAgent" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="workspace">
-    <!-- Left Navigation Sidebar -->
+  <!-- AUTHENTICATION GATE (Google Sign-In) -->
+  <div id="authGate" class="auth-gate hidden">
+    <div class="auth-card">
+      <div class="auth-logo">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+      </div>
+      <h1 class="auth-title">Welcome to ChatAgent</h1>
+      <p class="auth-subtitle">Your private WhatsApp &amp; Instagram AI assistant.</p>
+
+      <div id="authErrorBox" class="auth-alert hidden"></div>
+
+      <!-- Primary Login & Signup View -->
+      <div id="authLoginView">
+        <div class="auth-tabs" role="tablist">
+          <button type="button" class="auth-tab active" id="authTabSignIn" data-auth-mode="login">Sign In</button>
+          <button type="button" class="auth-tab" id="authTabSignUp" data-auth-mode="register">Create Account</button>
+        </div>
+
+        <a href="/auth/google" class="btn-google hidden" id="googleSignInBtn">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#EA4335" d="M12 10.2v3.9h5.5c-.24 1.25-.96 2.31-2.04 3.02l3.3 2.56c1.92-1.77 3.03-4.38 3.03-7.48 0-.72-.06-1.41-.19-2.08H12z"/>
+            <path fill="#34A853" d="M12 22c2.75 0 5.06-.91 6.75-2.47l-3.3-2.56c-.91.61-2.08.97-3.45.97-2.65 0-4.9-1.79-5.71-4.2H2.88v2.64A10 10 0 0 0 12 22z"/>
+            <path fill="#4A90E2" d="M6.29 13.74A5.98 5.98 0 0 1 5.97 12c0-.6.11-1.19.32-1.74V7.62H2.88A10 10 0 0 0 2 12c0 1.61.39 3.14 1.08 4.38l3.21-2.64z"/>
+            <path fill="#FBBC05" d="M12 6.06c1.5 0 2.84.51 3.9 1.52l2.92-2.92C17.05 2.99 14.75 2 12 2A10 10 0 0 0 2.88 7.62l3.41 2.64C7.1 7.85 9.35 6.06 12 6.06z"/>
+          </svg>
+          <span>Continue with Google</span>
+        </a>
+
+        <div id="authDivider" class="auth-divider hidden"><span>or use email &amp; password</span></div>
+
+        <!-- Sign In Form -->
+        <form id="localLoginForm" class="form-stack text-left">
+          <div class="field">
+            <label for="loginEmail">Email Address</label>
+            <input type="email" id="loginEmail" placeholder="you@gmail.com" autocomplete="email" required />
+          </div>
+          <div class="field">
+            <label for="loginPassword">Password</label>
+            <div class="password-wrap">
+              <input type="password" id="loginPassword" placeholder="Enter your password" autocomplete="current-password" minlength="6" required />
+              <button type="button" class="eye-btn" data-toggle-pw="loginPassword" aria-label="Show password">Show</button>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+        </form>
+
+        <!-- First-Time Create Account Form -->
+        <form id="localRegisterForm" class="form-stack text-left hidden">
+          <div class="field">
+            <label for="regName">Full Name</label>
+            <input type="text" id="regName" placeholder="Your name" autocomplete="name" required />
+          </div>
+          <div class="field">
+            <label for="regEmail">Valid Email Address</label>
+            <input type="email" id="regEmail" placeholder="you@gmail.com" autocomplete="email" required />
+          </div>
+          <div class="field">
+            <label for="regPassword">Create Password</label>
+            <div class="password-wrap">
+              <input type="password" id="regPassword" placeholder="Minimum 6 characters" autocomplete="new-password" minlength="6" required />
+              <button type="button" class="eye-btn" data-toggle-pw="regPassword" aria-label="Show password">Show</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="regConfirmPassword">Confirm Password</label>
+            <div class="password-wrap">
+              <input type="password" id="regConfirmPassword" placeholder="Re-enter password" autocomplete="new-password" minlength="6" required />
+              <button type="button" class="eye-btn" data-toggle-pw="regConfirmPassword" aria-label="Show password">Show</button>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">Create Account &amp; Continue</button>
+        </form>
+
+        <p class="auth-footnote" id="localAuthHint">First time here? Switch to <strong>Create Account</strong> to register with your own email &amp; password.</p>
+      </div>
+
+      <!-- Optional Developer Google OAuth Setup (tucked cleanly) -->
+      <details class="guide-box text-left mt-14" id="authSetupDrawer">
+        <summary>Enable 1-Click "Continue with Google" (OAuth 2.0)</summary>
+        <form id="authSetupForm" class="form-stack mt-10">
+          <div class="field">
+            <label for="setupRedirectUri">Redirect URI (for Google Cloud Console)</label>
+            <div class="input-group">
+              <input type="text" id="setupRedirectUri" readonly />
+              <button type="button" class="btn btn-small btn-secondary" id="copyRedirectBtn">Copy</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="setupClientId">Google Client ID</label>
+            <input type="text" id="setupClientId" placeholder="1234567890-xxx.apps.googleusercontent.com" required />
+          </div>
+          <div class="field">
+            <label for="setupClientSecret">Google Client Secret</label>
+            <div class="password-wrap">
+              <input type="password" id="setupClientSecret" placeholder="GOCSPX-..." required />
+              <button type="button" class="eye-btn" data-toggle-pw="setupClientSecret">Show</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="setupAllowedEmail">Lock to Gmail (optional)</label>
+            <input type="email" id="setupAllowedEmail" placeholder="you@gmail.com" />
+          </div>
+          <button type="submit" class="btn btn-secondary btn-block">Save Google OAuth</button>
+        </form>
+      </details>
+
+      <button type="button" class="btn-link mt-14 hidden" id="localPreviewBtn">Continue without login (local preview) →</button>
+    </div>
+  </div>
+
+  <!-- MAIN APPLICATION -->
+  <div class="workspace hidden" id="appWorkspace">
+    <!-- Desktop Left Sidebar -->
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
@@ -18,37 +141,49 @@
         </div>
         <div>
           <span class="brand-name">ChatAgent</span>
-          <span class="brand-sub">AI Chat Twin</span>
+          <span class="brand-sub">AI Messaging Twin</span>
         </div>
       </div>
 
       <nav class="nav-list" role="tablist" aria-label="Primary navigation">
         <button class="tab active" data-tab="connections">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-          <span>Connections</span>
+          <span>Connect</span>
         </button>
         <button class="tab" data-tab="inbox">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
-          <span>Live Inbox</span>
+          <span>Inbox</span>
         </button>
         <button class="tab" data-tab="training">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-          <span>Training &amp; Style</span>
+          <span>Train AI</span>
         </button>
         <button class="tab" data-tab="simulator">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
-          <span>Test &amp; AI Model</span>
+          <span>Setup &amp; Account</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
         <div class="meta-row">
-          <span class="meta-label">Active Filter</span>
+          <span class="meta-label">Filter</span>
           <span class="meta-value" id="filterSummaryBadge">0 selected</span>
         </div>
         <div class="meta-row">
-          <span class="meta-label">Model</span>
+          <span class="meta-label">AI Model</span>
           <span class="meta-value" id="providerBadge">Demo Mode</span>
+        </div>
+
+        <div class="user-card" id="sidebarUserCard">
+          <img id="userAvatarImg" class="user-avatar hidden" alt="User avatar" />
+          <div class="user-avatar-fallback" id="userAvatarFallback">U</div>
+          <div class="user-info">
+            <span class="user-name" id="userDisplayName">Local Mode</span>
+            <span class="user-email" id="userEmailText">Not locked to Google</span>
+          </div>
+          <button type="button" class="icon-btn" id="logoutBtn" title="Sign out">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
+          </button>
         </div>
       </div>
     </aside>
@@ -56,21 +191,43 @@
     <!-- Main Workspace -->
     <div class="main-area">
       <header class="topbar">
-        <div>
-          <h1 class="page-title" id="pageTitle">Connections &amp; Access</h1>
-          <p class="page-subtitle">Manage WhatsApp &amp; Instagram links and control who receives replies.</p>
+        <div class="topbar-left">
+          <h1 class="page-title" id="pageTitle">Connect &amp; Select Friends</h1>
+          <p class="page-subtitle">Link WhatsApp or Instagram and choose which friends get instant replies.</p>
         </div>
 
-        <label class="master-switch" title="Global Kill Switch for all auto-replies">
-          <input type="checkbox" id="globalToggle" />
-          <span class="switch-track"></span>
-          <span class="switch-label" id="globalToggleLabel">Auto-Reply ON</span>
-        </label>
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-small btn-secondary" id="installAppBtn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+            <span>Install App</span>
+          </button>
+          <label class="master-switch" title="Global Kill Switch for all auto-replies">
+            <input type="checkbox" id="globalToggle" />
+            <span class="switch-track"></span>
+            <span class="switch-label" id="globalToggleLabel">Auto-Reply ON</span>
+          </label>
+        </div>
       </header>
 
       <main class="content">
         <!-- TAB 1: CONNECTIONS & SELECTED FRIENDS -->
         <section class="tab-panel active" id="tab-connections">
+          <!-- Easy 3-Step Checklist -->
+          <div class="quick-steps">
+            <div class="step-pill" id="stepWaPill">
+              <span class="step-dot"></span>
+              <span>1. Connect WhatsApp or IG</span>
+            </div>
+            <div class="step-pill" id="stepFriendsPill">
+              <span class="step-dot"></span>
+              <span>2. Pick Allowed Friends</span>
+            </div>
+            <div class="step-pill" id="stepAiPill">
+              <span class="step-dot"></span>
+              <span>3. Choose AI Model</span>
+            </div>
+          </div>
+
           <div class="grid-2">
             <!-- WHATSAPP CARD -->
             <article class="card">
@@ -79,7 +236,7 @@
                   <span class="platform-icon wa">WA</span>
                   <div>
                     <h2>WhatsApp</h2>
-                    <p class="muted">Personal linked device via QR or pairing code</p>
+                    <p class="muted">Scan QR or enter 8-digit pairing code</p>
                   </div>
                 </div>
                 <span class="status-badge" id="waStatusBadge">Disconnected</span>
@@ -87,32 +244,35 @@
 
               <div class="qr-stage" id="waQrStage">
                 <div class="qr-placeholder" id="waQrPlaceholder">
-                  Click <strong>Connect</strong> to generate a QR code, or link using your phone number below.
+                  Tap <strong>Connect</strong> to show a QR code, or link using your phone number below.
                 </div>
                 <div class="qr-card hidden" id="waQrWrap">
                   <img id="waQrImg" class="qr-img" alt="WhatsApp QR Code" />
                   <p class="qr-caption">WhatsApp → <strong>Linked Devices</strong> → <strong>Link a Device</strong></p>
                 </div>
                 <div class="pairing-banner hidden" id="waPairingBanner">
-                  <span class="muted">Enter this code under Link with phone number instead:</span>
+                  <span class="muted">Enter in WhatsApp → Linked Devices → Link with phone number:</span>
                   <div class="pairing-code" id="waPairingCode">---- ----</div>
                 </div>
               </div>
 
               <div class="button-row">
                 <button class="btn btn-primary" id="waConnectBtn">Connect</button>
-                <button class="btn btn-secondary" id="waFreshQrBtn" title="Generate a brand new QR session">Fresh QR</button>
+                <button class="btn btn-secondary" id="waFreshQrBtn">Fresh QR</button>
                 <button class="btn btn-secondary" id="waDisconnectBtn">Disconnect</button>
-                <button class="btn btn-danger" id="waUnlinkBtn" title="Log out and erase saved session">Unlink</button>
+                <button class="btn btn-danger" id="waUnlinkBtn">Unlink</button>
               </div>
 
-              <div class="pairing-box">
-                <label class="field-label" for="waPhoneInput">Link with phone number (include country code)</label>
-                <div class="input-group">
-                  <input type="text" id="waPhoneInput" placeholder="e.g. 919876543210" />
-                  <button class="btn btn-secondary" id="waPairCodeBtn">Get Code</button>
+              <details class="guide-box">
+                <summary>Link with phone number instead (no camera needed)</summary>
+                <div class="mt-10">
+                  <label class="field-label" for="waPhoneInput">Phone number with country code</label>
+                  <div class="input-group">
+                    <input type="text" id="waPhoneInput" placeholder="e.g. 919876543210" />
+                    <button class="btn btn-secondary" id="waPairCodeBtn">Get Code</button>
+                  </div>
                 </div>
-              </div>
+              </details>
 
               <div class="divider"></div>
 
@@ -135,64 +295,72 @@
                   <span class="platform-icon ig">IG</span>
                   <div>
                     <h2>Instagram DMs</h2>
-                    <p class="muted">Official Meta Messaging Webhook (Creator / Business)</p>
+                    <p class="muted" id="igSubLabel">Official Instagram Login (OAuth 2.0)</p>
                   </div>
                 </div>
                 <span class="status-badge" id="igStatusBadge">Disconnected</span>
               </div>
 
-              <label class="toggle-row highlight-row mb-14">
+              <div class="ig-connect-stage">
+                <p class="muted" id="igStageText">Sign in securely with Instagram to enable instant DM replies (requires Creator/Business account).</p>
+                <div class="button-row mt-12">
+                  <a href="/api/instagram/oauth/start" class="btn btn-primary" id="igOAuthBtn">Connect with Instagram</a>
+                  <button type="button" class="btn btn-secondary" id="testIgBtn">Simulate IG DM</button>
+                  <button type="button" class="btn btn-danger" id="igDisconnectBtn">Disconnect</button>
+                </div>
+              </div>
+
+              <label class="toggle-row highlight-row mt-12 mb-14">
                 <span><strong>Instagram Auto-Reply</strong></span>
                 <input type="checkbox" class="toggle-input" id="igEnabledToggle" />
               </label>
 
-              <div class="form-stack">
-                <div class="field">
-                  <label for="igWebhookUrl">Webhook Callback URL</label>
-                  <div class="input-group">
-                    <input type="text" id="igWebhookUrl" readonly />
-                    <button class="btn btn-small btn-secondary" id="copyWebhookBtn">Copy</button>
-                  </div>
-                </div>
-
-                <div class="field">
-                  <label for="igVerifyToken">Verify Token</label>
-                  <div class="input-group">
-                    <input type="text" id="igVerifyToken" />
-                    <button class="btn btn-small btn-secondary" id="copyVerifyBtn">Copy</button>
-                  </div>
-                </div>
-
-                <div class="field">
-                  <label for="igAccessToken">Page / Instagram Access Token <span class="muted-inline" id="igTokenHint"></span></label>
-                  <input type="password" id="igAccessToken" placeholder="Paste token to set or update" />
-                </div>
-
-                <div class="grid-2-tight">
-                  <div class="field">
-                    <label for="igAccountId">IG Account ID (optional)</label>
-                    <input type="text" id="igAccountId" placeholder="178414..." />
-                  </div>
-                  <div class="field">
-                    <label for="igAppSecret">App Secret (optional)</label>
-                    <input type="password" id="igAppSecret" placeholder="Webhook secret" />
-                  </div>
-                </div>
-              </div>
-
-              <div class="button-row mt-14">
-                <button class="btn btn-primary" id="saveIgBtn">Save Configuration</button>
-                <button class="btn btn-secondary" id="testIgBtn">Simulate IG DM</button>
-              </div>
-
               <details class="guide-box">
-                <summary>Setup guide (4 steps)</summary>
-                <ol>
-                  <li>Switch Instagram to a free <strong>Professional (Creator)</strong> account in app settings.</li>
-                  <li>Create a Meta App at <code>developers.facebook.com</code> with Instagram messaging permissions.</li>
-                  <li>Expose port <code>3847</code> over HTTPS (e.g. <code>npx cloudflared tunnel --url http://localhost:3847</code>) and set the callback URL to <code>/api/instagram/webhook</code>.</li>
-                  <li>Paste your Verify &amp; Access Tokens above, save, and enable <strong>Instagram Auto-Reply</strong>.</li>
-                </ol>
+                <summary>Instagram App Credentials &amp; Manual Token Setup</summary>
+                <div class="form-stack mt-10">
+                  <div class="grid-2-tight">
+                    <div class="field">
+                      <label for="igMetaAppId">Meta App ID</label>
+                      <input type="text" id="igMetaAppId" placeholder="Instagram App ID" />
+                    </div>
+                    <div class="field">
+                      <label for="igAppSecret">App Secret</label>
+                      <input type="password" id="igAppSecret" placeholder="Instagram App Secret" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="igOAuthRedirect">OAuth Redirect URI (paste in Meta App)</label>
+                    <div class="input-group">
+                      <input type="text" id="igOAuthRedirect" readonly />
+                      <button type="button" class="btn btn-small btn-secondary" id="copyIgRedirectBtn">Copy</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="igAccessToken">Manual Access Token <span class="muted-inline" id="igTokenHint"></span></label>
+                    <input type="password" id="igAccessToken" placeholder="Optional manual token" />
+                  </div>
+                  <div class="field">
+                    <label for="igWebhookUrl">Webhook Callback URL</label>
+                    <div class="input-group">
+                      <input type="text" id="igWebhookUrl" readonly />
+                      <button type="button" class="btn btn-small btn-secondary" id="copyWebhookBtn">Copy</button>
+                    </div>
+                  </div>
+                  <div class="grid-2-tight">
+                    <div class="field">
+                      <label for="igVerifyToken">Verify Token</label>
+                      <div class="input-group">
+                        <input type="text" id="igVerifyToken" />
+                        <button type="button" class="btn btn-small btn-secondary" id="copyVerifyBtn">Copy</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="igAccountId">IG Account ID</label>
+                      <input type="text" id="igAccountId" placeholder="Auto-filled by login" />
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-primary" id="saveIgBtn">Save Instagram Settings</button>
+                </div>
               </details>
             </article>
           </div>
@@ -201,8 +369,8 @@
           <article class="card mt-16">
             <div class="card-head">
               <div>
-                <h2>Allowed Contacts</h2>
-                <p class="muted">Restrict auto-replies strictly to selected friends or manage a blocklist.</p>
+                <h2>Selected Friends</h2>
+                <p class="muted">Only the friends you allow below will receive automatic replies.</p>
               </div>
               <select id="filterMode" class="mode-select" aria-label="Filter mode">
                 <option value="allowlist">Only Selected Friends</option>
@@ -214,14 +382,14 @@
             <div class="grid-2">
               <div>
                 <form id="addFriendForm" class="input-group">
-                  <input type="text" id="addFriendInput" placeholder="Name, phone (e.g. 919876543210), or @handle" />
-                  <button type="submit" class="btn btn-primary">Add Friend</button>
+                  <input type="text" id="addFriendInput" placeholder="Name, phone (919876543210), or @handle" />
+                  <button type="submit" class="btn btn-primary">Add</button>
                 </form>
 
                 <div class="chip-list mt-12" id="allowChips"></div>
 
                 <div id="blocklistBox" class="mt-14 hidden">
-                  <label class="field-label" for="filterBlockInput">Blocklist (comma-separated names or numbers)</label>
+                  <label class="field-label" for="filterBlockInput">Blocklist (comma-separated)</label>
                   <div class="input-group">
                     <input type="text" id="filterBlockInput" placeholder="Mom, Boss, Work Group" />
                     <button type="button" class="btn btn-secondary" id="saveBlocklistBtn">Save</button>
@@ -230,7 +398,7 @@
               </div>
 
               <div>
-                <div class="field-label mb-8">Synced Contacts &amp; Recent Chats</div>
+                <div class="field-label mb-8">Detected Contacts — toggle ON/OFF</div>
                 <div class="contact-picker" id="contactPickerList">
                   <div class="empty-state">Contacts appear here once WhatsApp connects or a friend messages you.</div>
                 </div>
@@ -241,7 +409,7 @@
 
         <!-- TAB 2: LIVE INBOX -->
         <section class="tab-panel" id="tab-inbox">
-          <div class="inbox-layout">
+          <div class="inbox-layout" id="inboxLayout">
             <aside class="card inbox-sidebar">
               <div class="card-head">
                 <h3>Conversations</h3>
@@ -254,12 +422,15 @@
 
             <section class="card inbox-thread">
               <div class="card-head thread-head" id="threadHeader">
-                <div>
-                  <h3 id="threadTitle">Select a conversation</h3>
-                  <p class="muted" id="threadMeta">Incoming messages and replies appear here in real time.</p>
+                <div class="thread-title-row">
+                  <button type="button" class="btn btn-small btn-secondary mobile-only" id="mobileBackBtn">← Back</button>
+                  <div>
+                    <h3 id="threadTitle">Select a conversation</h3>
+                    <p class="muted" id="threadMeta">Incoming messages and replies appear here live.</p>
+                  </div>
                 </div>
                 <div class="button-row" id="threadActions" style="display: none;">
-                  <button class="btn btn-small btn-primary" id="threadAllowToggleBtn">Allow Replies</button>
+                  <button class="btn btn-small btn-primary" id="threadAllowToggleBtn">Allow</button>
                   <button class="btn btn-small btn-secondary" id="threadPause15Btn">Pause 15m</button>
                   <button class="btn btn-small btn-secondary" id="threadPauseToggleBtn">Pause</button>
                   <button class="btn btn-small btn-danger" id="threadClearBtn">Clear</button>
@@ -267,7 +438,7 @@
               </div>
 
               <div class="chat-messages" id="threadMessages">
-                <div class="empty-state">Select a chat from the list to inspect messages or reply manually.</div>
+                <div class="empty-state">Select a chat to view messages or reply manually.</div>
               </div>
 
               <form class="chat-composer" id="manualSendForm">
@@ -278,21 +449,21 @@
           </div>
         </section>
 
-        <!-- TAB 3: TRAIN TALK LIKE ME -->
+        <!-- TAB 3: TRAIN AI -->
         <section class="tab-panel" id="tab-training">
           <div class="grid-2">
             <article class="card">
               <div class="card-head">
                 <div>
-                  <h2>Persona &amp; Reply Behavior</h2>
-                  <p class="muted">Configure tone, pacing, and human-like message formatting.</p>
+                  <h2>Reply Style &amp; Behavior</h2>
+                  <p class="muted">Adjust tone, language, and human pacing.</p>
                 </div>
               </div>
 
               <form id="personaForm" class="form-stack">
                 <div class="grid-2-tight">
                   <div class="field">
-                    <label for="pName">Display Name</label>
+                    <label for="pName">Your Name</label>
                     <input type="text" id="pName" />
                   </div>
                   <div class="field">
@@ -309,20 +480,15 @@
 
                 <div class="field">
                   <label for="pBio">Bio &amp; Context</label>
-                  <textarea id="pBio" rows="3"></textarea>
+                  <textarea id="pBio" rows="2"></textarea>
                 </div>
 
                 <div class="field">
                   <label for="pStyleNotes">Style Instructions</label>
-                  <textarea id="pStyleNotes" rows="3"></textarea>
+                  <textarea id="pStyleNotes" rows="2"></textarea>
                 </div>
 
-                <div class="field">
-                  <label for="pLanguageHint">Language Preference</label>
-                  <input type="text" id="pLanguageHint" />
-                </div>
-
-                <div class="grid-3-tight">
+                <div class="grid-2-tight">
                   <div class="field">
                     <label for="pEmojiLevel">Emojis</label>
                     <select id="pEmojiLevel">
@@ -338,21 +504,6 @@
                       <option value="medium">Medium (2-4 lines)</option>
                     </select>
                   </div>
-                  <div class="field">
-                    <label for="pAutoPauseMins">Auto-Pause (mins)</label>
-                    <input type="number" id="pAutoPauseMins" min="0" max="1440" />
-                  </div>
-                </div>
-
-                <div class="grid-2-tight">
-                  <div class="field">
-                    <label for="pMinDelay">Min Delay (sec)</label>
-                    <input type="number" id="pMinDelay" step="0.5" min="0" max="30" />
-                  </div>
-                  <div class="field">
-                    <label for="pMaxDelay">Max Delay (sec)</label>
-                    <input type="number" id="pMaxDelay" step="0.5" min="0" max="30" />
-                  </div>
                 </div>
 
                 <div class="toggle-list">
@@ -366,6 +517,30 @@
                   </label>
                 </div>
 
+                <details class="guide-box">
+                  <summary>Advanced timing &amp; language settings</summary>
+                  <div class="form-stack mt-10">
+                    <div class="field">
+                      <label for="pLanguageHint">Language Preference</label>
+                      <input type="text" id="pLanguageHint" />
+                    </div>
+                    <div class="grid-3-tight">
+                      <div class="field">
+                        <label for="pMinDelay">Min Delay (s)</label>
+                        <input type="number" id="pMinDelay" step="0.5" min="0" max="30" />
+                      </div>
+                      <div class="field">
+                        <label for="pMaxDelay">Max Delay (s)</label>
+                        <input type="number" id="pMaxDelay" step="0.5" min="0" max="30" />
+                      </div>
+                      <div class="field">
+                        <label for="pAutoPauseMins">Auto-Pause (m)</label>
+                        <input type="number" id="pAutoPauseMins" min="0" max="1440" />
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
                 <button type="submit" class="btn btn-primary">Save Behavior</button>
               </form>
             </article>
@@ -375,13 +550,13 @@
                 <div class="card-head">
                   <div>
                     <h2>Example Dialogues</h2>
-                    <p class="muted">Provide Friend → Reply pairs to guide tone and phrasing.</p>
+                    <p class="muted">Teach replies using real Friend → Reply examples.</p>
                   </div>
                 </div>
 
                 <form id="exampleForm" class="form-stack">
-                  <input type="text" id="exFriend" placeholder="Friend message (e.g. bhai kaha hai?)" />
-                  <input type="text" id="exReply" placeholder="Your reply (e.g. ghar pe hu bro, bol)" />
+                  <input type="text" id="exFriend" placeholder="Friend message (e.g. wyd rn?)" />
+                  <input type="text" id="exReply" placeholder="Reply (e.g. just chilling at home, wbu?)" />
                   <button type="submit" class="btn btn-primary">Add Example</button>
                 </form>
 
@@ -400,7 +575,7 @@
                 <div class="card-head">
                   <div>
                     <h2>Knowledge Base</h2>
-                    <p class="muted">Personal facts, schedule notes, and boundaries.</p>
+                    <p class="muted">Personal facts, schedule notes, and rules.</p>
                   </div>
                 </div>
 
@@ -416,14 +591,14 @@
           </div>
         </section>
 
-        <!-- TAB 4: TEST CHAT & AI SETTINGS -->
+        <!-- TAB 4: TEST CHAT, AI MODEL & GOOGLE ACCOUNT -->
         <section class="tab-panel" id="tab-simulator">
           <div class="grid-2">
             <article class="card sim-card">
               <div class="card-head">
                 <div>
                   <h2>Chat Simulator</h2>
-                  <p class="muted">Test replies locally before enabling live contacts.</p>
+                  <p class="muted">Test how replies sound before enabling live chats.</p>
                 </div>
                 <input type="text" id="simFriendName" value="Sam (Friend)" class="inline-input" title="Simulated friend name" />
               </div>
@@ -438,72 +613,181 @@
               </form>
             </article>
 
-            <article class="card">
-              <div class="card-head">
-                <div>
-                  <h2>AI Model Provider</h2>
-                  <p class="muted">Configure Gemini, OpenAI-compatible APIs, Ollama, or Demo mode.</p>
-                </div>
-              </div>
-
-              <form id="settingsForm" class="form-stack">
-                <div class="field">
-                  <label for="sProvider">Provider</label>
-                  <select id="sProvider">
-                    <option value="gemini">Google Gemini API</option>
-                    <option value="openai">OpenAI / Groq / OpenRouter</option>
-                    <option value="ollama">Local Ollama</option>
-                    <option value="demo">Built-in Offline Mode</option>
-                  </select>
-                </div>
-
-                <div class="provider-box" data-provider="gemini">
-                  <div class="field">
-                    <label for="sGeminiKey">Gemini API Key <span class="muted-inline" id="geminiKeyHint"></span></label>
-                    <input type="password" id="sGeminiKey" placeholder="AIza..." />
-                  </div>
-                  <div class="field">
-                    <label for="sGeminiModel">Model</label>
-                    <input type="text" id="sGeminiModel" value="gemini-2.5-flash" />
+            <div class="stack">
+              <article class="card">
+                <div class="card-head">
+                  <div>
+                    <h2>AI Model Provider</h2>
+                    <p class="muted">Connect Gemini, OpenAI/Groq, Ollama, or Offline Mode.</p>
                   </div>
                 </div>
 
-                <div class="provider-box" data-provider="openai">
+                <form id="settingsForm" class="form-stack">
                   <div class="field">
-                    <label for="sOpenaiKey">API Key <span class="muted-inline" id="openaiKeyHint"></span></label>
-                    <input type="password" id="sOpenaiKey" placeholder="sk-..." />
+                    <label for="sProvider">Provider</label>
+                    <select id="sProvider">
+                      <option value="gemini">Google Gemini API</option>
+                      <option value="openai">OpenAI / Groq / OpenRouter</option>
+                      <option value="ollama">Local Ollama</option>
+                      <option value="demo">Built-in Offline Mode</option>
+                    </select>
                   </div>
-                  <div class="field">
-                    <label for="sOpenaiBaseUrl">Base URL</label>
-                    <input type="text" id="sOpenaiBaseUrl" value="https://api.openai.com/v1" />
+
+                  <div class="provider-box" data-provider="gemini">
+                    <div class="field">
+                      <label for="sGeminiKey">Gemini API Key <span class="muted-inline" id="geminiKeyHint"></span></label>
+                      <div class="password-wrap">
+                        <input type="password" id="sGeminiKey" placeholder="AIza..." />
+                        <button type="button" class="eye-btn" data-toggle-pw="sGeminiKey">Show</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="sGeminiModel">Model</label>
+                      <input type="text" id="sGeminiModel" value="gemini-2.5-flash" />
+                    </div>
                   </div>
-                  <div class="field">
-                    <label for="sOpenaiModel">Model</label>
-                    <input type="text" id="sOpenaiModel" value="gpt-4o-mini" />
+
+                  <div class="provider-box" data-provider="openai">
+                    <div class="field">
+                      <label for="sOpenaiKey">API Key <span class="muted-inline" id="openaiKeyHint"></span></label>
+                      <div class="password-wrap">
+                        <input type="password" id="sOpenaiKey" placeholder="sk-..." />
+                        <button type="button" class="eye-btn" data-toggle-pw="sOpenaiKey">Show</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="sOpenaiBaseUrl">Base URL</label>
+                      <input type="text" id="sOpenaiBaseUrl" value="https://api.openai.com/v1" />
+                    </div>
+                    <div class="field">
+                      <label for="sOpenaiModel">Model</label>
+                      <input type="text" id="sOpenaiModel" value="gpt-4o-mini" />
+                    </div>
                   </div>
+
+                  <div class="provider-box" data-provider="ollama">
+                    <div class="field">
+                      <label for="sOllamaUrl">Ollama URL</label>
+                      <input type="text" id="sOllamaUrl" value="http://localhost:11434" />
+                    </div>
+                    <div class="field">
+                      <label for="sOllamaModel">Model</label>
+                      <input type="text" id="sOllamaModel" value="llama3.2" />
+                    </div>
+                  </div>
+
+                  <div class="button-row mt-8">
+                    <button type="submit" class="btn btn-primary">Save Settings</button>
+                    <button type="button" class="btn btn-secondary" id="testProviderBtn">Test Connection</button>
+                  </div>
+                  <div id="providerTestResult" class="status-note"></div>
+                </form>
+              </article>
+
+              <!-- GOOGLE ACCOUNT & SECURITY CARD -->
+              <article class="card">
+                <div class="card-head">
+                  <div>
+                    <h2>Google Account Security</h2>
+                    <p class="muted">Manage Google OAuth and restrict which Gmail can sign in.</p>
+                  </div>
+                  <span class="status-badge" id="accountAuthBadge">Not configured</span>
                 </div>
 
-                <div class="provider-box" data-provider="ollama">
+                <form id="accountAuthForm" class="form-stack">
                   <div class="field">
-                    <label for="sOllamaUrl">Ollama URL</label>
-                    <input type="text" id="sOllamaUrl" value="http://localhost:11434" />
+                    <label for="accAllowedEmails">Allowed Gmail Address(es) (comma-separated)</label>
+                    <input type="text" id="accAllowedEmails" placeholder="you@gmail.com" />
                   </div>
                   <div class="field">
-                    <label for="sOllamaModel">Model</label>
-                    <input type="text" id="sOllamaModel" value="llama3.2" />
+                    <label for="accClientId">Google Client ID <span class="muted-inline" id="accClientHint"></span></label>
+                    <input type="text" id="accClientId" placeholder="Leave blank to keep existing" />
                   </div>
-                </div>
-
-                <div class="button-row mt-8">
-                  <button type="submit" class="btn btn-primary">Save Settings</button>
-                  <button type="button" class="btn btn-secondary" id="testProviderBtn">Test Connection</button>
-                </div>
-                <div id="providerTestResult" class="status-note"></div>
-              </form>
-            </article>
+                  <div class="field">
+                    <label for="accClientSecret">Google Client Secret</label>
+                    <input type="password" id="accClientSecret" placeholder="Leave blank to keep existing" />
+                  </div>
+                  <div class="field">
+                    <label for="accPublicUrl">Public HTTPS URL (for mobile access over tunnel/domain)</label>
+                    <input type="text" id="accPublicUrl" placeholder="e.g. https://my-chatagent.trycloudflare.com" />
+                  </div>
+                  <div class="button-row">
+                    <button type="submit" class="btn btn-primary">Save Auth Settings</button>
+                    <button type="button" class="btn btn-danger" id="accLogoutBtn">Sign Out</button>
+                  </div>
+                </form>
+              </article>
+            </div>
           </div>
         </section>
       </main>
+    </div>
+
+    <!-- Mobile Bottom App Navigation Bar -->
+    <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+      <button class="mobile-nav-btn active" data-tab="connections">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+        <span>Connect</span>
+      </button>
+      <button class="mobile-nav-btn" data-tab="inbox">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+        <span>Inbox</span>
+      </button>
+      <button class="mobile-nav-btn" data-tab="training">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span>Train AI</span>
+      </button>
+      <button class="mobile-nav-btn" data-tab="simulator">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
+        <span>Account</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Mobile Install Choice Sheet (asks to Install App or Continue in Web) -->
+  <div id="installChoiceModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-head">
+        <div>
+          <h3>Open ChatAgent as an App?</h3>
+          <p class="muted">Install on your home screen for quick mobile access, or continue in the browser.</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeChoiceModal">✕</button>
+      </div>
+      <div class="button-row mt-12">
+        <button type="button" class="btn btn-primary btn-block" id="choiceInstallBtn">Install Mobile App</button>
+        <button type="button" class="btn btn-secondary btn-block" id="choiceContinueWebBtn">Continue in Web</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Install App Guide Modal (for iOS / desktop / link sharing) -->
+  <div id="installModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-head">
+        <div>
+          <h3>Install ChatAgent on Mobile</h3>
+          <p class="muted">Run it like a native app from your home screen</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeInstallModal">✕</button>
+      </div>
+      <div class="form-stack">
+        <div class="field">
+          <label for="mobileShareUrl">Mobile App Link (open on your phone)</label>
+          <div class="input-group">
+            <input type="text" id="mobileShareUrl" readonly />
+            <button type="button" class="btn btn-small btn-secondary" id="copyMobileLinkBtn">Copy</button>
+          </div>
+        </div>
+        <div class="guide-step">
+          <strong>Android (Chrome / Edge):</strong>
+          <p class="muted">Open the HTTPS link above and tap <strong>Install Mobile App</strong> (or browser menu <strong>⋮ → Install app</strong>).</p>
+        </div>
+        <div class="guide-step">
+          <strong>iPhone / iPad (Safari):</strong>
+          <p class="muted">Open the link in Safari, tap <strong>Share</strong> → <strong>Add to Home Screen</strong>.</p>
+        </div>
+      </div>
     </div>
   </div>
 

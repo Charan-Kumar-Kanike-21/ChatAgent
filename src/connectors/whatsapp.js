@@ -276,6 +276,7 @@ export class WhatsAppConnector extends EventEmitter {
       .map((c) => ({
         platform: 'whatsapp',
         chatId: c.id,
+        lid: c.lid || (String(c.id).endsWith('@lid') ? c.id : ''),
         displayName: c.notify || c.name || c.verifiedName || '',
         phone: c.phoneNumber ? String(c.phoneNumber).replace(/\D/g, '') : '',
       }));
@@ -283,6 +284,48 @@ export class WhatsAppConnector extends EventEmitter {
       this.store.upsertContacts(mapped);
       this.emit('contacts_sync');
     }
+  }
+
+  async resolveAndRegisterNumber(rawInput) {
+    const digits = String(rawInput || '').replace(/\D/g, '');
+    if (digits.length < 8 || !this.sock || this.status !== 'connected') return null;
+
+    const candidates = [digits];
+    // If user typed a 10-digit local number, also try owner's WhatsApp country code (e.g. 91)
+    if (digits.length === 10 && this.user?.id) {
+      const ownDigits = String(this.user.id).split('@')[0].split(':')[0].replace(/\D/g, '');
+      if (ownDigits.length > 10) {
+        const cc = ownDigits.slice(0, ownDigits.length - 10);
+        candidates.unshift(`${cc}${digits}`);
+      }
+    }
+
+    for (const candidate of candidates) {
+      try {
+        const res = await this.sock.onWhatsApp(candidate);
+        const match = Array.isArray(res) ? res.find((r) => r?.exists && r?.jid) : null;
+        if (match) {
+          let lid = match.lid || '';
+          if (!lid && this.sock?.signalRepository?.lidMapping?.getLIDForPN) {
+            lid = (await this.sock.signalRepository.lidMapping.getLIDForPN(match.jid).catch(() => '')) || '';
+          }
+          const resolvedDigits = String(match.jid).split('@')[0].split(':')[0].replace(/\D/g, '');
+          this.store.upsertContacts([
+            {
+              platform: 'whatsapp',
+              chatId: match.jid,
+              lid,
+              phone: resolvedDigits || candidate,
+            },
+          ]);
+          this.emit('contacts_sync');
+          return { jid: match.jid, lid, phone: resolvedDigits || candidate };
+        }
+      } catch {
+        // ignore lookup failure
+      }
+    }
+    return null;
   }
 
   _wipeAuth() {
@@ -332,15 +375,23 @@ export class WhatsAppConnector extends EventEmitter {
   async _resolveAltIds(jid, msg) {
     const altIds = [];
     if (msg?.key?.remoteJidAlt) altIds.push(msg.key.remoteJidAlt);
+    if (msg?.key?.senderPn) altIds.push(msg.key.senderPn);
+    if (msg?.key?.participantPn) altIds.push(msg.key.participantPn);
     if (jid.endsWith('@lid') && this.sock?.signalRepository?.lidMapping?.getPNForLID) {
       try {
         const pn = await this.sock.signalRepository.lidMapping.getPNForLID(jid);
-        if (pn) altIds.push(pn);
+        if (pn) {
+          altIds.push(pn);
+          const cleanPhone = String(pn).split('@')[0].split(':')[0].replace(/\D/g, '');
+          if (cleanPhone) {
+            this.store.upsertContacts([{ platform: 'whatsapp', chatId: jid, lid: jid, phone: cleanPhone }]);
+          }
+        }
       } catch {
         // ignore lid lookup error
       }
     }
-    return altIds;
+    return [...new Set(altIds.filter(Boolean))];
   }
 
   async _handleIncoming(msg) {
@@ -392,9 +443,15 @@ export class WhatsAppConnector extends EventEmitter {
     const { event } = this.store.appendMessage('whatsapp', jid, displayName, 'friend', text);
     this.emit('message', event);
 
-    if (!this.store.state.settings.globalEnabled || !this.store.state.whatsapp.autoReply) return;
+    if (!this.store.state.settings.globalEnabled || !this.store.state.whatsapp.autoReply) {
+      console.log(`[WA] Skipped auto-reply to ${displayName}: auto-reply is off.`);
+      return;
+    }
     if (isGroup && !this.store.state.whatsapp.replyToGroups) return;
-    if (!this.store.isChatAllowed('whatsapp', jid, displayName, altIds)) return;
+    if (!this.store.isChatAllowed('whatsapp', jid, displayName, altIds)) {
+      console.log(`[WA] Ignored ${displayName} (${jid}, alt=${altIds.join(',')}): not in selected friends.`);
+      return;
+    }
     if (this.store.isChatPaused('whatsapp', jid)) {
       console.log(`[WA] Skipped auto-reply to ${displayName} (${jid}): chat is paused.`);
       return;

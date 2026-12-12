@@ -1,26 +1,27 @@
 let appState = null;
+let authState = null;
 let selectedChatKey = null;
 let ws = null;
+let deferredInstallPrompt = null;
 
 const $ = (id) => document.getElementById(id);
 
-// Dynamic page titles per tab
 const TAB_HEADERS = {
   connections: {
-    title: 'Connections & Access',
-    subtitle: 'Manage WhatsApp & Instagram links and control who receives replies.',
+    title: 'Connect & Select Friends',
+    subtitle: 'Link WhatsApp or Instagram and choose which friends get instant replies.',
   },
   inbox: {
     title: 'Live Inbox',
     subtitle: 'Monitor incoming messages, pause AI per friend, or reply manually.',
   },
   training: {
-    title: 'Training & Style',
+    title: 'Train AI',
     subtitle: 'Configure tone, timing, example dialogues, and personal knowledge.',
   },
   simulator: {
-    title: 'Test & AI Model',
-    subtitle: 'Verify replies in the simulator and configure your AI provider.',
+    title: 'Setup & Account',
+    subtitle: 'Test replies, choose your AI model, and manage Google Account security.',
   },
 };
 
@@ -39,6 +40,10 @@ async function api(url, method = 'GET', body = null) {
     opts.body = JSON.stringify(body);
   }
   const res = await fetch(url, opts);
+  if (res.status === 401) {
+    showAuthGate('Session expired. Please sign in with Google.');
+    throw new Error('Authentication required');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.ok === false) {
     throw new Error(data.error || `Request failed (${res.status})`);
@@ -53,30 +58,145 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;');
 }
 
+function switchTab(tabName) {
+  document.querySelectorAll('.tab, .mobile-nav-btn').forEach((t) => {
+    t.classList.toggle('active', t.dataset.tab === tabName);
+  });
+  document.querySelectorAll('.tab-panel').forEach((p) => {
+    p.classList.toggle('active', p.id === `tab-${tabName}`);
+  });
+  const meta = TAB_HEADERS[tabName];
+  if (meta) {
+    $('pageTitle').textContent = meta.title;
+    const sub = document.querySelector('.page-subtitle');
+    if (sub) sub.textContent = meta.subtitle;
+  }
+}
+
+function setAuthMode(mode) {
+  const isRegister = mode === 'register';
+  $('authTabSignIn').classList.toggle('active', !isRegister);
+  $('authTabSignUp').classList.toggle('active', isRegister);
+  $('localLoginForm').classList.toggle('hidden', isRegister);
+  $('localRegisterForm').classList.toggle('hidden', !isRegister);
+}
+
+// ====== AUTH GATE & ACCOUNT RENDERING ======
+function showAuthGate(errorMessage = '') {
+  $('appWorkspace').classList.add('hidden');
+  $('authGate').classList.remove('hidden');
+
+  const errBox = $('authErrorBox');
+  if (errorMessage) {
+    errBox.textContent = errorMessage;
+    errBox.classList.remove('hidden');
+  } else {
+    errBox.classList.add('hidden');
+  }
+
+  const googleReady = Boolean(authState?.googleConfigured);
+  const hasAnyUser = Boolean(authState?.hasAnyUser);
+  const authActive = Boolean(authState?.authActive);
+
+  $('googleSignInBtn').classList.toggle('hidden', !googleReady);
+  $('authDivider').classList.toggle('hidden', !googleReady);
+  $('localPreviewBtn').classList.toggle('hidden', authActive);
+
+  if (!hasAnyUser) {
+    setAuthMode('register');
+    $('localAuthHint').textContent = 'Create your first account above to get started.';
+  } else {
+    setAuthMode('login');
+    $('localAuthHint').textContent = 'New here? Tap Create Account above to register your own email & password.';
+  }
+
+  if (authState?.redirectUri) {
+    $('setupRedirectUri').value = authState.redirectUri;
+  }
+}
+
+function showWorkspace() {
+  $('authGate').classList.add('hidden');
+  $('appWorkspace').classList.remove('hidden');
+}
+
+function renderAuthInfo() {
+  const user = authState?.user;
+  const cfg = appState?.authConfig || authState || {};
+
+  if (user) {
+    $('userDisplayName').textContent = user.name || 'Google User';
+    $('userEmailText').textContent = user.email;
+    if (user.picture) {
+      $('userAvatarImg').src = user.picture;
+      $('userAvatarImg').classList.remove('hidden');
+      $('userAvatarFallback').classList.add('hidden');
+    } else {
+      $('userAvatarFallback').textContent = (user.name || user.email || 'U')[0].toUpperCase();
+      $('userAvatarImg').classList.add('hidden');
+      $('userAvatarFallback').classList.remove('hidden');
+    }
+  } else {
+    $('userDisplayName').textContent = 'Local Preview';
+    $('userEmailText').textContent = cfg.googleConfigured ? 'Sign in required' : 'Google login not set';
+    $('userAvatarFallback').textContent = 'G';
+    $('userAvatarImg').classList.add('hidden');
+    $('userAvatarFallback').classList.remove('hidden');
+  }
+
+  const badge = $('accountAuthBadge');
+  if (cfg.googleConfigured) {
+    badge.className = 'status-badge connected';
+    badge.textContent = (cfg.allowedEmails || []).length
+      ? `Locked (${cfg.allowedEmails.length} Gmail)`
+      : 'Google OAuth Active';
+  } else {
+    badge.className = 'status-badge needs_token';
+    badge.textContent = 'Not Configured';
+  }
+
+  $('accAllowedEmails').value = (cfg.allowedEmails || []).join(', ');
+  $('accPublicUrl').value = cfg.publicUrl || '';
+  $('accClientHint').textContent = cfg.googleClientIdPreview ? `(Saved: ${cfg.googleClientIdPreview})` : '(Not set)';
+}
+
+function renderQuickSteps() {
+  const waOk = appState?.whatsappStatus?.status === 'connected';
+  const igOk = appState?.instagramStatus?.status === 'connected';
+  const hasFriends = (appState?.filters?.allowlist || []).length > 0 || appState?.filters?.mode !== 'allowlist';
+  const s = appState?.settings || {};
+  const hasAi =
+    (s.provider === 'gemini' && s.hasGeminiKey) ||
+    (s.provider === 'openai' && s.hasOpenaiKey) ||
+    s.provider === 'ollama';
+
+  $('stepWaPill').classList.toggle('done', waOk || igOk);
+  $('stepFriendsPill').classList.toggle('done', hasFriends);
+  $('stepAiPill').classList.toggle('done', hasAi);
+}
+
 function renderTopbar() {
   const s = appState.settings;
   const f = appState.filters || {};
   $('globalToggle').checked = Boolean(s.globalEnabled);
-  $('globalToggleLabel').textContent = s.globalEnabled ? 'Auto-Reply ON' : 'Auto-Reply PAUSED';
+  $('globalToggleLabel').textContent = s.globalEnabled ? 'Auto-Reply ON' : 'Paused';
 
   const count = (f.allowlist || []).length;
   if (f.mode === 'allowlist') {
-    $('filterSummaryBadge').textContent = count
-      ? `Replying to ${count} selected friend${count === 1 ? '' : 's'}`
-      : '0 friends selected (Safe mode)';
+    $('filterSummaryBadge').textContent = `${count} selected`;
   } else if (f.mode === 'blocklist') {
-    $('filterSummaryBadge').textContent = `Everyone except ${(f.blocklist || []).length} blocked`;
+    $('filterSummaryBadge').textContent = `${(f.blocklist || []).length} blocked`;
   } else {
-    $('filterSummaryBadge').textContent = 'Replying to everyone';
+    $('filterSummaryBadge').textContent = 'All contacts';
   }
 
   const labels = {
     gemini: `Gemini (${s.geminiModel})`,
     openai: `OpenAI (${s.openaiModel})`,
     ollama: `Ollama (${s.ollamaModel})`,
-    demo: 'Demo Mode (No API Key)',
+    demo: 'Offline Mode',
   };
-  $('providerBadge').textContent = `AI: ${labels[s.provider] || s.provider}`;
+  $('providerBadge').textContent = labels[s.provider] || s.provider;
 }
 
 function renderWhatsApp() {
@@ -118,9 +238,9 @@ function renderWhatsApp() {
     } else if (wa.lastError) {
       placeholder.textContent = wa.lastError;
     } else if (wa.hasSavedSession) {
-      placeholder.innerHTML = 'Saved session found. Click <strong>Connect</strong> to reconnect, or <strong>Fresh QR</strong> for a new scan.';
+      placeholder.innerHTML = 'Saved session found. Tap <strong>Connect</strong> to reconnect, or <strong>Fresh QR</strong> for a new scan.';
     } else {
-      placeholder.innerHTML = 'Click <strong>Connect</strong> to generate a QR code, or enter your phone number below for an 8-digit pairing code.';
+      placeholder.innerHTML = 'Tap <strong>Connect</strong> to show a QR code, or link using your phone number below.';
     }
   }
 
@@ -137,16 +257,27 @@ function renderInstagram() {
   badge.className = `status-badge ${status.status || 'disconnected'}`;
   const map = {
     disconnected: 'Disconnected',
-    connected: 'Connected',
-    needs_token: 'Needs Access Token',
+    connected: status.igUsername ? `Connected (@${status.igUsername})` : 'Connected',
+    needs_token: 'Needs Login',
   };
   badge.textContent = map[status.status] || 'Disconnected';
 
+  $('igSubLabel').textContent = status.igUsername
+    ? `Linked as @${status.igUsername}`
+    : 'Official Instagram Login (OAuth 2.0)';
+  $('igStageText').textContent = status.hasPageAccessToken
+    ? `Instagram linked${status.igUsername ? ` as @${status.igUsername}` : ''}. Toggle auto-reply below anytime.`
+    : 'Sign in securely with Instagram to enable instant DM replies (requires Creator/Business account).';
+
   $('igEnabledToggle').checked = Boolean(ig.enabled);
-  $('igWebhookUrl').value = `${window.location.origin}/api/instagram/webhook`;
+  $('igMetaAppId').value = ig.metaAppId || '';
+  $('igOAuthRedirect').value = `${window.location.origin}/api/instagram/oauth/callback`;
+  const whPath = appState.instagramWebhookUrl || '/api/instagram/webhook';
+  $('igWebhookUrl').value = `${window.location.origin}${whPath}`;
   $('igVerifyToken').value = ig.verifyToken || '';
   $('igAccountId').value = ig.igAccountId || '';
   $('igTokenHint').textContent = ig.hasPageAccessToken ? `(Saved: ${ig.pageAccessTokenPreview})` : '(Not set)';
+  $('igDisconnectBtn').disabled = !status.hasPageAccessToken && !ig.enabled;
 }
 
 function renderFilters() {
@@ -157,7 +288,7 @@ function renderFilters() {
 
   const chips = $('allowChips');
   if (!(f.allowlist || []).length) {
-    chips.innerHTML = '<span class="muted">No friends added yet — add a friend name/number or toggle someone on the right.</span>';
+    chips.innerHTML = '<span class="muted">No friends added yet — add a name/number or toggle someone on the right.</span>';
   } else {
     chips.innerHTML = f.allowlist
       .map(
@@ -173,12 +304,11 @@ function renderFilters() {
         const target = btn.dataset.removeFriend;
         const next = (appState.filters.allowlist || []).filter((x) => x !== target);
         await api('/api/filters', 'POST', { allowlist: next });
-        showToast(`Removed ${target} from selected friends`);
+        showToast(`Removed ${target}`);
       });
     });
   }
 
-  // Render known contacts & non-simulator conversations with 1-click ON/OFF switches
   const picker = $('contactPickerList');
   const combined = new Map();
   for (const c of appState.contacts || []) {
@@ -190,7 +320,7 @@ function renderFilters() {
 
   const rows = [...combined.values()];
   if (!rows.length) {
-    picker.innerHTML = '<div class="empty-state">Once WhatsApp connects or a friend messages you, your contacts appear here for 1-click selection.</div>';
+    picker.innerHTML = '<div class="empty-state">Contacts appear here once WhatsApp connects or a friend messages you.</div>';
   } else {
     picker.innerHTML = rows
       .map(
@@ -231,7 +361,7 @@ function renderInbox() {
   const list = $('convList');
 
   if (!convs.length) {
-    list.innerHTML = '<div class="empty-state">No chats yet. Connect WhatsApp, simulate IG, or try the Test Chat tab!</div>';
+    list.innerHTML = '<div class="empty-state">No conversations yet.</div>';
   } else {
     list.innerHTML = convs
       .map((c) => {
@@ -242,7 +372,7 @@ function renderInbox() {
             <div class="conv-top">
               <span>${escapeHtml(c.displayName || c.chatId)}</span>
               <span>
-                ${c.platform !== 'simulator' && c.isAllowed ? '<span class="tag allowed">selected</span>' : ''}
+                ${c.platform !== 'simulator' && c.isAllowed ? '<span class="tag allowed">allowed</span>' : ''}
                 ${isPaused ? '<span class="tag paused">paused</span>' : ''}
                 <span class="tag ${escapeHtml(c.platform)}">${escapeHtml(c.platform)}</span>
               </span>
@@ -256,6 +386,7 @@ function renderInbox() {
     list.querySelectorAll('.conv-item').forEach((btn) => {
       btn.addEventListener('click', () => {
         selectedChatKey = btn.dataset.key;
+        $('inboxLayout').classList.add('mobile-chat-open');
         renderInbox();
       });
     });
@@ -267,11 +398,11 @@ function renderInbox() {
   const msgBox = $('threadMessages');
   if (!active) {
     $('threadTitle').textContent = 'Select a conversation';
-    $('threadMeta').textContent = 'Incoming messages & AI replies appear here live';
+    $('threadMeta').textContent = 'Incoming messages and replies appear here live.';
     $('threadActions').style.display = 'none';
     $('manualSendInput').disabled = true;
     $('manualSendBtn').disabled = true;
-    msgBox.innerHTML = '<div class="empty-state">Choose a chat on the left to view messages, allow/block that friend, or take over manually.</div>';
+    msgBox.innerHTML = '<div class="empty-state">Select a chat to view messages or reply manually.</div>';
     return;
   }
 
@@ -279,12 +410,12 @@ function renderInbox() {
   const isRealChat = active.platform !== 'simulator';
   $('threadTitle').textContent = active.displayName || active.chatId;
   $('threadMeta').textContent = `${active.platform.toUpperCase()} • ${
-    isRealChat && !active.isAllowed ? 'Ignored (not in Selected Friends)' : isPaused ? active.pauseReason || 'Paused' : 'Auto-reply active'
+    isRealChat && !active.isAllowed ? 'Ignored (not selected)' : isPaused ? active.pauseReason || 'Paused' : 'Auto-reply active'
   }`;
   $('threadActions').style.display = 'flex';
-  $('threadAllowToggleBtn').style.display = isRealChat ? 'inline-block' : 'none';
-  $('threadAllowToggleBtn').textContent = active.isAllowed ? 'Remove from Selected' : '+ Allow AI Replies';
-  $('threadPauseToggleBtn').textContent = isPaused ? 'Resume AI' : 'Pause AI';
+  $('threadAllowToggleBtn').style.display = isRealChat ? 'inline-flex' : 'none';
+  $('threadAllowToggleBtn').textContent = active.isAllowed ? 'Remove Allowed' : 'Allow AI';
+  $('threadPauseToggleBtn').textContent = isPaused ? 'Resume' : 'Pause';
   $('manualSendInput').disabled = false;
   $('manualSendBtn').disabled = false;
 
@@ -293,7 +424,7 @@ function renderInbox() {
       (m) => `
       <div class="bubble-row ${m.role === 'me' ? 'me' : 'friend'}">
         <div class="bubble">${escapeHtml(m.text)}</div>
-        <div class="bubble-meta">${m.role === 'me' ? (m.auto ? 'AI Twin' : 'You (Manual)') : escapeHtml(active.displayName)} • ${new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+        <div class="bubble-meta">${m.role === 'me' ? (m.auto ? 'AI Twin' : 'You') : escapeHtml(active.displayName)} • ${new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
       </div>`
     )
     .join('');
@@ -309,24 +440,26 @@ function renderTraining() {
   $('pLanguageHint').value = p.languageHint || '';
   $('pEmojiLevel').value = p.emojiLevel || 'light';
   $('pMaxLength').value = p.maxReplyLength || 'short';
-  $('pAutoPauseMins').value = p.autoPauseOnManualReplyMinutes ?? 10;
-  $('pMinDelay').value = p.minDelaySec ?? 1.5;
-  $('pMaxDelay').value = p.maxDelaySec ?? 4.0;
+  $('pAutoPauseMins').value = p.autoPauseOnManualReplyMinutes ?? 0;
+  $('pMinDelay').value = p.minDelaySec ?? 1.0;
+  $('pMaxDelay').value = p.maxDelaySec ?? 3.5;
   $('pLowercase').checked = Boolean(p.lowercaseMode);
   $('pSplitMessages').checked = Boolean(p.splitMessages);
 
-  $('examplesList').innerHTML = (appState.examples || [])
-    .map(
-      (ex) => `
+  $('examplesList').innerHTML =
+    (appState.examples || [])
+      .slice(0, 60)
+      .map(
+        (ex) => `
       <div class="list-card">
         <div>
           <div><strong>Friend:</strong> ${escapeHtml(ex.friend)}</div>
-          <div><strong>You:</strong> ${escapeHtml(ex.reply)}</div>
+          <div><strong>Reply:</strong> ${escapeHtml(ex.reply)}</div>
         </div>
-        <button class="btn btn-small btn-danger-ghost" data-del-ex="${escapeHtml(ex.id)}">✕</button>
+        <button class="btn btn-small btn-danger" data-del-ex="${escapeHtml(ex.id)}">✕</button>
       </div>`
-    )
-    .join('') || '<div class="empty-state">No examples yet. Add some above!</div>';
+      )
+      .join('') || '<div class="empty-state">No examples yet. Add some above.</div>';
 
   $('examplesList').querySelectorAll('[data-del-ex]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -335,18 +468,19 @@ function renderTraining() {
     });
   });
 
-  $('knowledgeList').innerHTML = (appState.knowledge || [])
-    .map(
-      (k) => `
+  $('knowledgeList').innerHTML =
+    (appState.knowledge || [])
+      .map(
+        (k) => `
       <div class="list-card">
         <div>
           <div><strong>${escapeHtml(k.title)}</strong></div>
           <div class="muted">${escapeHtml(k.content)}</div>
         </div>
-        <button class="btn btn-small btn-danger-ghost" data-del-kb="${escapeHtml(k.id)}">✕</button>
+        <button class="btn btn-small btn-danger" data-del-kb="${escapeHtml(k.id)}">✕</button>
       </div>`
-    )
-    .join('') || '<div class="empty-state">No facts added yet.</div>';
+      )
+      .join('') || '<div class="empty-state">No facts added yet.</div>';
 
   $('knowledgeList').querySelectorAll('[data-del-kb]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -376,7 +510,7 @@ function renderSettingsAndSimulator() {
   const simConv = (appState.conversations || []).find((c) => c.platform === 'simulator' && c.chatId === simChatId);
   const simBox = $('simMessages');
   if (!simConv || !simConv.messages?.length) {
-    simBox.innerHTML = '<div class="empty-state">Send a message below pretending to be your friend!</div>';
+    simBox.innerHTML = '<div class="empty-state">Send a test message below as your friend.</div>';
   } else {
     simBox.innerHTML = simConv.messages
       .map(
@@ -394,6 +528,8 @@ function renderSettingsAndSimulator() {
 function renderAll() {
   if (!appState) return;
   renderTopbar();
+  renderQuickSteps();
+  renderAuthInfo();
   renderWhatsApp();
   renderInstagram();
   renderFilters();
@@ -403,6 +539,7 @@ function renderAll() {
 }
 
 function connectWebSocket() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${proto}//${window.location.host}/ws`);
   ws.onmessage = (ev) => {
@@ -414,45 +551,239 @@ function connectWebSocket() {
       if (appState) {
         appState.whatsappStatus = msg.payload;
         renderWhatsApp();
+        renderQuickSteps();
       }
     } else if (msg.type === 'instagram_status') {
       if (appState) {
         appState.instagramStatus = msg.payload;
         renderInstagram();
+        renderQuickSteps();
       }
     } else if (msg.type === 'message' || msg.type === 'chat_update') {
-      api('/api/state').then((fresh) => {
-        appState = fresh;
-        renderAll();
-      });
+      api('/api/state')
+        .then((fresh) => {
+          appState = fresh;
+          renderAll();
+        })
+        .catch(() => {});
     } else if (msg.type === 'log' && msg.payload?.type === 'error') {
       showToast(msg.payload.text, true);
     }
   };
-  ws.onclose = () => {
-    setTimeout(connectWebSocket, 2000);
+  ws.onclose = (ev) => {
+    if (ev.code === 4001) return;
+    setTimeout(connectWebSocket, 2500);
   };
 }
 
+async function enterDashboard() {
+  showWorkspace();
+  appState = await api('/api/state');
+  renderAll();
+  connectWebSocket();
+}
+
 function bindEvents() {
-  document.querySelectorAll('.tab').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
-      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
-      tab.classList.add('active');
-      $(`tab-${tab.dataset.tab}`).classList.add('active');
-      const meta = TAB_HEADERS[tab.dataset.tab];
-      if (meta) {
-        $('pageTitle').textContent = meta.title;
-        const sub = document.querySelector('.page-subtitle');
-        if (sub) sub.textContent = meta.subtitle;
-      }
+  // PWA install prompt & mobile choice modal
+  const isStandalone =
+    window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (!isStandalone && !localStorage.getItem('chatagent_web_choice')) {
+      $('installChoiceModal').classList.remove('hidden');
+    }
+  });
+
+  const openInstallGuide = () => {
+    $('mobileShareUrl').value = appState?.authConfig?.publicUrl || authState?.publicUrl || window.location.origin;
+    $('installModal').classList.remove('hidden');
+  };
+
+  const triggerInstall = async () => {
+    $('installChoiceModal').classList.add('hidden');
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+    } else {
+      openInstallGuide();
+    }
+  };
+
+  $('installAppBtn').addEventListener('click', triggerInstall);
+  $('choiceInstallBtn').addEventListener('click', triggerInstall);
+  $('choiceContinueWebBtn').addEventListener('click', () => {
+    localStorage.setItem('chatagent_web_choice', 'web');
+    $('installChoiceModal').classList.add('hidden');
+  });
+  $('closeChoiceModal').addEventListener('click', () => $('installChoiceModal').classList.add('hidden'));
+  $('closeInstallModal').addEventListener('click', () => $('installModal').classList.add('hidden'));
+  $('installModal').addEventListener('click', (e) => {
+    if (e.target === $('installModal')) $('installModal').classList.add('hidden');
+  });
+  $('copyMobileLinkBtn').addEventListener('click', () => {
+    navigator.clipboard.writeText($('mobileShareUrl').value);
+    showToast('Mobile app link copied');
+  });
+
+  if ((isMobileDevice || new URLSearchParams(window.location.search).get('install') === '1') && !isStandalone && !localStorage.getItem('chatagent_web_choice')) {
+    setTimeout(() => $('installChoiceModal').classList.remove('hidden'), 600);
+  }
+
+  // Show / Hide password toggles
+  document.querySelectorAll('[data-toggle-pw]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = $(btn.dataset.togglePw);
+      if (!input) return;
+      const isHidden = input.type === 'password';
+      input.type = isHidden ? 'text' : 'password';
+      btn.textContent = isHidden ? 'Hide' : 'Show';
     });
+  });
+
+  // Auth mode tabs (Sign In | Create Account)
+  $('authTabSignIn').addEventListener('click', () => {
+    $('authErrorBox').classList.add('hidden');
+    setAuthMode('login');
+  });
+  $('authTabSignUp').addEventListener('click', () => {
+    $('authErrorBox').classList.add('hidden');
+    setAuthMode('register');
+  });
+
+  // Sign In form
+  $('localLoginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = $('loginEmail').value.trim();
+    const password = $('loginPassword').value;
+    try {
+      const res = await fetch('/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Sign in failed');
+      authState = { ...authState, authenticated: true, user: data.user, ...data };
+      $('loginPassword').value = '';
+      await enterDashboard();
+      showToast(`Signed in as ${data.user.email}`);
+    } catch (err) {
+      showAuthGate(err.message);
+    }
+  });
+
+  // First-time Create Account form
+  $('localRegisterForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('regName').value.trim();
+    const email = $('regEmail').value.trim();
+    const password = $('regPassword').value;
+    const confirmPassword = $('regConfirmPassword').value;
+    try {
+      const res = await fetch('/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, email, password, confirmPassword }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Account creation failed');
+      authState = { ...authState, authenticated: true, user: data.user, ...data };
+      $('regPassword').value = '';
+      $('regConfirmPassword').value = '';
+      await enterDashboard();
+      showToast(`Account created for ${data.user.email}`);
+    } catch (err) {
+      showAuthGate(err.message);
+    }
+  });
+
+  // Auth setup form
+  $('copyRedirectBtn').addEventListener('click', () => {
+    navigator.clipboard.writeText($('setupRedirectUri').value);
+    showToast('Redirect URI copied');
+  });
+
+  $('authSetupForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await fetch('/auth/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          googleClientId: $('setupClientId').value.trim(),
+          googleClientSecret: $('setupClientSecret').value.trim(),
+          allowedEmail: $('setupAllowedEmail').value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Setup failed');
+      authState = { ...authState, ...data };
+      showAuthGate('');
+      showToast('Google Login enabled! Click Continue with Google.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $('localPreviewBtn').addEventListener('click', async () => {
+    try {
+      await enterDashboard();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  const handleLogout = async () => {
+    await fetch('/auth/logout', { method: 'POST' });
+    if (ws) ws.close(4001, 'Logged out');
+    authState = await fetch('/auth/status').then((r) => r.json());
+    showAuthGate('');
+  };
+  $('logoutBtn').addEventListener('click', handleLogout);
+  $('accLogoutBtn').addEventListener('click', handleLogout);
+
+  $('accountAuthForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const allowedEmails = $('accAllowedEmails')
+        .value.split(',')
+        .map((x) => x.trim().toLowerCase())
+        .filter(Boolean);
+      const payload = {
+        allowedEmails,
+        publicUrl: $('accPublicUrl').value.trim(),
+      };
+      if ($('accClientId').value.trim()) payload.googleClientId = $('accClientId').value.trim();
+      if ($('accClientSecret').value.trim()) payload.googleClientSecret = $('accClientSecret').value.trim();
+
+      const res = await api('/auth/setup', 'POST', payload);
+      $('accClientId').value = '';
+      $('accClientSecret').value = '';
+      authState = { ...authState, ...res };
+      appState = await api('/api/state');
+      renderAll();
+      showToast('Google Account security updated');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // Navigation (sidebar + mobile bottom bar)
+  document.querySelectorAll('.tab, .mobile-nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  $('mobileBackBtn').addEventListener('click', () => {
+    $('inboxLayout').classList.remove('mobile-chat-open');
   });
 
   $('globalToggle').addEventListener('change', async (e) => {
     await api('/api/settings', 'POST', { globalEnabled: e.target.checked });
-    showToast(e.target.checked ? 'Auto-reply enabled' : 'Auto-reply paused globally');
+    showToast(e.target.checked ? 'Auto-reply enabled' : 'Auto-reply paused');
   });
 
   // WhatsApp buttons
@@ -462,7 +793,7 @@ function bindEvents() {
   });
   $('waFreshQrBtn').addEventListener('click', async () => {
     await api('/api/whatsapp/connect', 'POST', { forceFresh: true });
-    showToast('Generating a fresh QR code...');
+    showToast('Generating fresh QR code...');
   });
   $('waDisconnectBtn').addEventListener('click', async () => {
     await api('/api/whatsapp/disconnect', 'POST', { unlink: false });
@@ -474,11 +805,11 @@ function bindEvents() {
   });
   $('waPairCodeBtn').addEventListener('click', async () => {
     const phone = $('waPhoneInput').value.trim();
-    if (!phone) return showToast('Enter your phone number with country code first', true);
+    if (!phone) return showToast('Enter phone number with country code', true);
     $('waPairCodeBtn').disabled = true;
     try {
       const res = await api('/api/whatsapp/pairing-code', 'POST', { phoneNumber: phone });
-      showToast(`Pairing code ready: ${res.pairingCode}`);
+      showToast(`Pairing code: ${res.pairingCode}`);
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -496,10 +827,11 @@ function bindEvents() {
   // Instagram controls
   $('igEnabledToggle').addEventListener('change', async (e) => {
     await api('/api/instagram/config', 'POST', { enabled: e.target.checked });
-    showToast(e.target.checked ? 'Instagram auto-reply ON' : 'Instagram auto-reply OFF');
+    showToast(e.target.checked ? 'Instagram auto-reply OFF' : 'Instagram auto-reply ON');
   });
   $('saveIgBtn').addEventListener('click', async () => {
     await api('/api/instagram/config', 'POST', {
+      metaAppId: $('igMetaAppId').value.trim(),
       verifyToken: $('igVerifyToken').value.trim(),
       pageAccessToken: $('igAccessToken').value.trim(),
       igAccountId: $('igAccountId').value.trim(),
@@ -509,13 +841,21 @@ function bindEvents() {
     $('igAppSecret').value = '';
     showToast('Instagram settings saved');
   });
+  $('igDisconnectBtn').addEventListener('click', async () => {
+    await api('/api/instagram/disconnect', 'POST');
+    showToast('Instagram disconnected');
+  });
+  $('copyIgRedirectBtn').addEventListener('click', () => {
+    navigator.clipboard.writeText($('igOAuthRedirect').value);
+    showToast('OAuth Redirect URI copied');
+  });
   $('testIgBtn').addEventListener('click', async () => {
     const res = await api('/api/instagram/test-webhook', 'POST', {
       senderId: 'ig_bestie_101',
       friendName: '@bestie_demo',
       text: 'yoo u free tonight?',
     });
-    showToast(res.result?.replied ? `IG simulated reply: ${res.result.bubbles.join(' / ')}` : res.result?.reason || 'Processed');
+    showToast(res.result?.replied ? `IG simulated: ${res.result.bubbles.join(' / ')}` : res.result?.reason || 'Processed');
   });
   $('copyWebhookBtn').addEventListener('click', () => {
     navigator.clipboard.writeText($('igWebhookUrl').value);
@@ -526,7 +866,7 @@ function bindEvents() {
     showToast('Verify token copied');
   });
 
-  // Selected Friends / Filters
+  // Filters
   $('filterMode').addEventListener('change', async () => {
     await api('/api/filters', 'POST', { mode: $('filterMode').value });
     showToast('Filter mode updated');
@@ -538,7 +878,7 @@ function bindEvents() {
     if (!val) return;
     await api('/api/filters/toggle-friend', 'POST', { identifier: val, enabled: true });
     $('addFriendInput').value = '';
-    showToast(`Added ${val} to selected friends`);
+    showToast(`Added ${val}`);
   });
 
   $('saveBlocklistBtn').addEventListener('click', async () => {
@@ -567,7 +907,7 @@ function bindEvents() {
     const c = getActiveConv();
     if (!c) return;
     await api(`/api/chats/${c.platform}/${encodeURIComponent(c.chatId)}/pause`, 'POST', { paused: true, minutes: 15 });
-    showToast(`Paused AI for ${c.displayName} (15 mins)`);
+    showToast(`Paused AI for ${c.displayName} (15m)`);
   });
 
   $('threadPauseToggleBtn').addEventListener('click', async () => {
@@ -615,7 +955,7 @@ function bindEvents() {
       lowercaseMode: $('pLowercase').checked,
       splitMessages: $('pSplitMessages').checked,
     });
-    showToast('Style & human settings saved');
+    showToast('Behavior saved');
   });
 
   // Examples
@@ -628,7 +968,7 @@ function bindEvents() {
       });
       $('exFriend').value = '';
       $('exReply').value = '';
-      showToast('Example added!');
+      showToast('Example added');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -639,7 +979,7 @@ function bindEvents() {
     if (!bulkText) return;
     const res = await api('/api/examples', 'POST', { bulkText });
     $('bulkSnippetInput').value = '';
-    showToast(`Imported ${res.addedCount} reply pairs!`);
+    showToast(`Imported ${res.addedCount} pairs`);
   });
 
   // Knowledge Base
@@ -671,7 +1011,7 @@ function bindEvents() {
         friendName: $('simFriendName').value.trim(),
         text,
       });
-      showToast(`Replied via ${res.provider} (${Math.round(res.delayMs / 100) / 10}s typing delay)`);
+      showToast(`Replied via ${res.provider}`);
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -700,23 +1040,38 @@ function bindEvents() {
     });
     $('sGeminiKey').value = '';
     $('sOpenaiKey').value = '';
-    showToast('AI provider settings saved');
+    showToast('AI provider saved');
   });
 
   $('testProviderBtn').addEventListener('click', async () => {
     $('providerTestResult').textContent = 'Testing AI connection...';
     try {
       const res = await api('/api/provider/test', 'POST');
-      $('providerTestResult').textContent = `✅ Connected (${res.provider}): "${res.sample.join(' / ')}"`;
+      $('providerTestResult').textContent = `Connected (${res.provider}): "${res.sample.join(' / ')}"`;
     } catch (err) {
-      $('providerTestResult').textContent = `❌ ${err.message}`;
+      $('providerTestResult').textContent = err.message;
     }
   });
 }
 
 (async function init() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+
   bindEvents();
-  appState = await api('/api/state');
-  renderAll();
-  connectWebSocket();
+
+  const params = new URLSearchParams(window.location.search);
+  const authError = params.get('auth_error') || params.get('ig_error');
+  if (params.get('auth_error') || params.get('ig_error')) {
+    window.history.replaceState({}, document.title, '/');
+  }
+
+  authState = await fetch('/auth/status').then((r) => r.json());
+  if (authState.authenticated) {
+    await enterDashboard();
+    if (authError) showToast(authError, true);
+  } else {
+    showAuthGate(authError || '');
+  }
 })();

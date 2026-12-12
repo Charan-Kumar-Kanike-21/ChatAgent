@@ -83,6 +83,8 @@ export function createDefaultState() {
       verifyToken: `ig_${crypto.randomBytes(8).toString('hex')}`,
       pageAccessToken: '',
       igAccountId: '',
+      igUsername: '',
+      metaAppId: '',
       appSecret: '',
       lastWebhookAt: null,
     },
@@ -110,8 +112,19 @@ function mergeDeep(target, source) {
   return out;
 }
 
+function stripJidDevice(val) {
+  return String(val || '').split('@')[0].split(':')[0];
+}
+
 function normalizeDigits(str) {
-  return String(str || '').replace(/\D/g, '');
+  return stripJidDevice(str).replace(/\D/g, '');
+}
+
+function phonesMatch(a, b) {
+  if (!a || !b || a.length < 6 || b.length < 6) return false;
+  if (a === b || a.endsWith(b) || b.endsWith(a)) return true;
+  if (a.length >= 10 && b.length >= 10 && a.slice(-10) === b.slice(-10)) return true;
+  return false;
 }
 
 export class Store {
@@ -202,6 +215,9 @@ export class Store {
         enabled: s.instagram.enabled,
         verifyToken: s.instagram.verifyToken,
         igAccountId: s.instagram.igAccountId,
+        igUsername: s.instagram.igUsername || '',
+        hasMetaAppId: Boolean(s.instagram.metaAppId),
+        metaAppId: s.instagram.metaAppId || '',
         hasPageAccessToken: Boolean(s.instagram.pageAccessToken),
         pageAccessTokenPreview: maskSecret(s.instagram.pageAccessToken),
         hasAppSecret: Boolean(s.instagram.appSecret),
@@ -318,12 +334,17 @@ export class Store {
       const platform = item.platform || 'whatsapp';
       const key = this.chatKey(platform, item.chatId);
       const prev = this.state.contacts[key] || {};
-      const phone = item.phone || (String(item.chatId).includes('@s.whatsapp.net') ? String(item.chatId).split('@')[0] : '');
+      const phone =
+        normalizeDigits(item.phone) ||
+        prev.phone ||
+        (String(item.chatId).includes('@s.whatsapp.net') ? normalizeDigits(item.chatId) : '');
+      const lid = item.lid || prev.lid || (String(item.chatId).endsWith('@lid') ? item.chatId : '');
       const displayName = item.displayName || prev.displayName || phone || item.chatId;
       this.state.contacts[key] = {
         key,
         platform,
         chatId: item.chatId,
+        lid,
         displayName,
         phone,
         isGroup: Boolean(item.isGroup || String(item.chatId).endsWith('@g.us')),
@@ -340,7 +361,7 @@ export class Store {
   }
 
   updateInstagramConfig(patch) {
-    const allowed = ['enabled', 'verifyToken', 'igAccountId', 'lastWebhookAt'];
+    const allowed = ['enabled', 'verifyToken', 'igAccountId', 'igUsername', 'metaAppId', 'lastWebhookAt'];
     for (const key of allowed) {
       if (patch[key] !== undefined) {
         this.state.instagram[key] = patch[key];
@@ -407,18 +428,34 @@ export class Store {
   isChatAllowed(platform, chatId, displayName = '', altIds = []) {
     const { mode, allowlist, blocklist } = this.state.filters;
     const rawId = String(chatId || '').trim();
-    const bareId = rawId.split('@')[0];
+    const bareId = stripJidDevice(rawId);
 
-    // Also pull known contact display name / phone if saved under chatId or altIds
+    // Pull known contact display name / phone / lid from both direct key and linked LID contacts
     const extraNames = [];
     const extraDigits = [];
     const allIds = [rawId, ...(Array.isArray(altIds) ? altIds : [altIds])].filter(Boolean);
+    const bareSet = new Set(allIds.map((id) => stripJidDevice(id)).filter(Boolean));
+
     for (const id of allIds) {
       const c = this.state.contacts?.[this.chatKey(platform, id)];
       if (c?.displayName) extraNames.push(c.displayName);
       if (c?.phone) extraDigits.push(normalizeDigits(c.phone));
-      const b = String(id).split('@')[0];
-      if (b) extraDigits.push(normalizeDigits(b));
+      if (c?.lid) extraNames.push(c.lid);
+      const d = normalizeDigits(id);
+      if (d) extraDigits.push(d);
+    }
+
+    // Reverse scan for contacts whose lid or normalized chatId matches incoming LID/PN
+    for (const c of Object.values(this.state.contacts || {})) {
+      if (c.platform !== platform) continue;
+      if (
+        (c.lid && bareSet.has(stripJidDevice(c.lid))) ||
+        bareSet.has(stripJidDevice(c.chatId))
+      ) {
+        if (c.displayName) extraNames.push(c.displayName);
+        if (c.phone) extraDigits.push(normalizeDigits(c.phone));
+        if (c.chatId) extraDigits.push(normalizeDigits(c.chatId));
+      }
     }
 
     const candidates = [rawId, bareId, String(displayName || '').trim(), ...allIds, ...extraNames]
@@ -435,7 +472,7 @@ export class Store {
         }
         const entryDigits = normalizeDigits(entry);
         if (entryDigits.length >= 6) {
-          return digitCandidates.some((d) => d.endsWith(entryDigits) || entryDigits.endsWith(d));
+          return digitCandidates.some((d) => phonesMatch(d, entryDigits));
         }
         return false;
       });

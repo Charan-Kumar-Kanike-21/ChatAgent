@@ -2,8 +2,16 @@ import EventEmitter from 'node:events';
 import crypto from 'node:crypto';
 import express from 'express';
 import { generateHumanReply } from '../ai/engine.js';
+import { parseCookies } from '../auth.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const IG_OAUTH_STATE_COOKIE = 'chatagent_ig_state';
+
+function getOrigin(req) {
+  const proto = req.headers['x-forwarded-proto']?.split(',')[0]?.trim() || (req.secure ? 'https' : 'http');
+  const host = req.headers['x-forwarded-host']?.split(',')[0]?.trim() || req.headers.host || 'localhost:3847';
+  return `${proto}://${host}`;
+}
 
 export class InstagramConnector extends EventEmitter {
   constructor({ store }) {
@@ -19,6 +27,8 @@ export class InstagramConnector extends EventEmitter {
       enabled: ig.enabled,
       verifyToken: ig.verifyToken,
       igAccountId: ig.igAccountId,
+      igUsername: ig.igUsername || '',
+      hasMetaAppId: Boolean(ig.metaAppId),
       hasPageAccessToken: Boolean(ig.pageAccessToken),
       hasAppSecret: Boolean(ig.appSecret),
       lastWebhookAt: ig.lastWebhookAt,
@@ -180,6 +190,114 @@ export class InstagramConnector extends EventEmitter {
 
   createRouter() {
     const router = express.Router();
+
+    // Official Instagram Login OAuth 2.0
+    router.get('/oauth/start', (req, res) => {
+      const ig = this.store.state.instagram;
+      if (!ig.metaAppId || !ig.appSecret) {
+        return res.redirect('/?ig_error=' + encodeURIComponent('Configure Meta App ID & App Secret first under Instagram App Settings.'));
+      }
+      const state = crypto.randomBytes(20).toString('hex');
+      const redirectUri = `${getOrigin(req)}/api/instagram/oauth/callback`;
+      res.setHeader(
+        'Set-Cookie',
+        `${IG_OAUTH_STATE_COOKIE}=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600`
+      );
+      const params = new URLSearchParams({
+        enable_fb_login: '0',
+        force_authentication: '1',
+        client_id: ig.metaAppId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        scope: 'instagram_business_basic,instagram_business_manage_messages',
+        state,
+      });
+      return res.redirect(`https://www.instagram.com/oauth/authorize?${params.toString()}`);
+    });
+
+    router.get('/oauth/callback', async (req, res) => {
+      const { code, state, error, error_description } = req.query;
+      if (error) {
+        return res.redirect('/?ig_error=' + encodeURIComponent(error_description || error));
+      }
+      const cookies = parseCookies(req.headers.cookie || '');
+      if (!state || !cookies[IG_OAUTH_STATE_COOKIE] || state !== cookies[IG_OAUTH_STATE_COOKIE]) {
+        return res.redirect('/?ig_error=' + encodeURIComponent('Invalid Instagram OAuth state. Please try again.'));
+      }
+      const ig = this.store.state.instagram;
+      if (!code || !ig.metaAppId || !ig.appSecret) {
+        return res.redirect('/?ig_error=' + encodeURIComponent('Missing authorization code or Meta App credentials.'));
+      }
+
+      try {
+        const redirectUri = `${getOrigin(req)}/api/instagram/oauth/callback`;
+        const shortRes = await fetch('https://api.instagram.com/oauth/access_token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: ig.metaAppId,
+            client_secret: ig.appSecret,
+            grant_type: 'authorization_code',
+            redirect_uri: redirectUri,
+            code: String(code),
+          }),
+        });
+        const shortData = await shortRes.json();
+        if (!shortRes.ok || !shortData.access_token) {
+          throw new Error(shortData.error_message || 'Instagram token exchange failed');
+        }
+
+        let finalToken = shortData.access_token;
+        try {
+          const longRes = await fetch(
+            `https://graph.instagram.com/access_token?grant_type=ig_exchange_token&client_secret=${encodeURIComponent(
+              ig.appSecret
+            )}&access_token=${encodeURIComponent(finalToken)}`
+          );
+          const longData = await longRes.json();
+          if (longRes.ok && longData.access_token) finalToken = longData.access_token;
+        } catch {
+          // keep short-lived token if long-lived exchange isn't available
+        }
+
+        let igAccountId = String(shortData.user_id || '');
+        let igUsername = '';
+        try {
+          const meRes = await fetch(
+            `https://graph.instagram.com/me?fields=id,username&access_token=${encodeURIComponent(finalToken)}`
+          );
+          const meData = await meRes.json();
+          if (meRes.ok) {
+            if (meData.id) igAccountId = String(meData.id);
+            if (meData.username) igUsername = String(meData.username);
+          }
+        } catch {
+          // ignore profile fetch error
+        }
+
+        this.store.updateInstagramConfig({
+          pageAccessToken: finalToken,
+          igAccountId,
+          igUsername,
+          enabled: true,
+        });
+        this.emit('status', this.getStatus());
+        return res.redirect('/');
+      } catch (err) {
+        return res.redirect('/?ig_error=' + encodeURIComponent(err.message));
+      }
+    });
+
+    router.post('/disconnect', (_req, res) => {
+      this.store.updateInstagramConfig({
+        enabled: false,
+        clearPageAccessToken: true,
+        igAccountId: '',
+        igUsername: '',
+      });
+      this.emit('status', this.getStatus());
+      res.json({ ok: true, instagramStatus: this.getStatus() });
+    });
 
     // Meta Webhook verification
     router.get('/webhook', (req, res) => {

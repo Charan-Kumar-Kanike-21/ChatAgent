@@ -3,22 +3,55 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { Store, parseTrainingSnippet } from './store.js';
+import { AuthManager } from './auth.js';
+import { UserWorkspaceManager } from './userManager.js';
+import { parseTrainingSnippet } from './store.js';
 import { generateHumanReply } from './ai/engine.js';
-import { WhatsAppConnector } from './connectors/whatsapp.js';
-import { InstagramConnector } from './connectors/instagram.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
+const DEFAULT_DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.resolve(__dirname, '..', 'data');
 
-export function createAppServer({ dataDir, port = 3847, autoConnectWhatsapp = false } = {}) {
-  const store = new Store(dataDir);
-  const resolvedDataDir = store.dataDir;
+export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoConnectWhatsapp = false, requireAuth = 'auto' } = {}) {
+  const auth = new AuthManager(dataDir);
+  const wss = new WebSocketServer({ noServer: true });
 
-  const whatsapp = new WhatsAppConnector({ store, dataDir: resolvedDataDir });
-  const instagram = new InstagramConnector({ store });
+  const broadcastToUser = (userId, type, payload) => {
+    const frame = JSON.stringify({ type, payload });
+    for (const client of wss.clients) {
+      if (client.readyState === 1 && client.userId === userId) {
+        client.send(frame);
+      }
+    }
+  };
+
+  const manager = new UserWorkspaceManager({
+    baseDataDir: dataDir,
+    auth,
+    onWorkspaceEvent: (userId, type, payload) => {
+      broadcastToUser(userId, type, payload);
+    },
+  });
+
+  // Initialize default workspace for single-user / test compatibility
+  const defaultWs = manager.getWorkspace('default');
+
+  const isAuthRequired = () => (requireAuth === 'auto' ? auth.isAuthActive() : Boolean(requireAuth));
+
+  const getWsForReq = (req) => {
+    const userId = req?.authUser?.userId || req?.authUser?.sub;
+    if (userId) return manager.getWorkspace(userId);
+    const allUsers = auth.listAllUserIds();
+    if (allUsers.length > 0 && isAuthRequired()) {
+      return manager.getWorkspace(allUsers[0]);
+    }
+    return defaultWs;
+  };
 
   const app = express();
+  app.set('trust proxy', 1);
   app.use(
     express.json({
       limit: '2mb',
@@ -29,156 +62,236 @@ export function createAppServer({ dataDir, port = 3847, autoConnectWhatsapp = fa
   );
   app.use(express.static(PUBLIC_DIR));
 
+  // Cloud health check
+  app.get('/healthz', (_req, res) => {
+    res.json({ ok: true, uptime: Math.round(process.uptime()) });
+  });
+
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
 
-  const broadcast = (type, payload) => {
-    const frame = JSON.stringify({ type, payload });
-    for (const client of wss.clients) {
-      if (client.readyState === 1) {
-        client.send(frame);
-      }
+  server.on('upgrade', (req, socket, head) => {
+    const urlPath = (req.url || '').split('?')[0];
+    if (urlPath !== '/ws') {
+      socket.destroy();
+      return;
     }
-  };
-
-  const getFullState = () => ({
-    ...store.getPublicState(),
-    whatsappStatus: whatsapp.getStatus(),
-    instagramStatus: instagram.getStatus(),
+    const session = auth.getSessionFromRequest(req);
+    if (isAuthRequired() && !session) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    req.authUser = session;
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
   });
 
-  whatsapp.on('status', (status) => broadcast('whatsapp_status', status));
-  whatsapp.on('message', (event) => broadcast('message', event));
-  whatsapp.on('chat_update', (conv) => broadcast('chat_update', conv));
-  whatsapp.on('contacts_sync', () => broadcast('state_sync', getFullState()));
-  whatsapp.on('log', (entry) => broadcast('log', entry));
-
-  instagram.on('status', (status) => broadcast('instagram_status', status));
-  instagram.on('message', (event) => broadcast('message', event));
-  instagram.on('log', (entry) => broadcast('log', entry));
-
-  wss.on('connection', (ws) => {
-    ws.send(JSON.stringify({ type: 'init', payload: getFullState() }));
+  wss.on('connection', (ws, req) => {
+    const workspace = getWsForReq(req);
+    ws.userId = workspace.userId;
+    ws.send(JSON.stringify({ type: 'init', payload: workspace.getFullState() }));
   });
 
-  // Instagram Webhook Routes
-  app.use('/api/instagram', instagram.createRouter());
+  // Auth Routes (public)
+  app.use(
+    '/auth',
+    auth.createRouter({
+      onUserCreated: (user) => {
+        manager.getWorkspace(user.id);
+      },
+      onLogout: (user) => {
+        const uid = user?.userId || user?.sub;
+        for (const client of wss.clients) {
+          if (!uid || client.userId === uid) {
+            try {
+              client.close(4001, 'Logged out');
+            } catch {
+              // ignore
+            }
+          }
+        }
+      },
+    })
+  );
+
+  // Per-user public Meta Webhook route: /api/instagram/u/:userId/webhook
+  app.use('/api/instagram/u/:userId', (req, res, next) => {
+    const wsObj = manager.getWorkspace(req.params.userId);
+    return wsObj.instagram.createRouter()(req, res, next);
+  });
+
+  // Instagram Routes (webhook is verified by Meta token/signature; OAuth & management require user session)
+  app.use('/api/instagram', (req, res, next) => {
+    if (req.path === '/webhook') {
+      const targetUserId = auth.listAllUserIds()[0] || 'default';
+      return manager.getWorkspace(targetUserId).instagram.createRouter()(req, res, next);
+    }
+    if (isAuthRequired()) {
+      const user = auth.getSessionFromRequest(req);
+      if (!user) return res.status(401).json({ ok: false, error: 'Authentication required' });
+      req.authUser = user;
+    }
+    const wsObj = getWsForReq(req);
+    return wsObj.instagram.createRouter()(req, res, next);
+  });
+
+  // Protect all remaining /api/* routes
+  app.use('/api', (req, res, next) => {
+    if (isAuthRequired()) {
+      const user = auth.getSessionFromRequest(req);
+      if (!user) return res.status(401).json({ ok: false, error: 'Authentication required' });
+      req.authUser = user;
+    }
+    req.workspace = getWsForReq(req);
+    return next();
+  });
 
   // State & Settings
-  app.get('/api/state', (_req, res) => {
-    res.json(getFullState());
+  app.get('/api/state', (req, res) => {
+    const wsObj = req.workspace;
+    const state = wsObj.getFullState();
+    state.instagramWebhookUrl = wsObj.userId !== 'default'
+      ? `/api/instagram/u/${wsObj.userId}/webhook`
+      : '/api/instagram/webhook';
+    res.json(state);
   });
 
   app.post('/api/settings', (req, res) => {
-    const settings = store.updateSettings(req.body || {});
-    broadcast('state_sync', getFullState());
+    const wsObj = req.workspace;
+    const settings = wsObj.store.updateSettings(req.body || {});
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
     res.json({ ok: true, settings });
   });
 
   app.post('/api/persona', (req, res) => {
-    const persona = store.updatePersona(req.body || {});
-    broadcast('state_sync', getFullState());
+    const wsObj = req.workspace;
+    const persona = wsObj.store.updatePersona(req.body || {});
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
     res.json({ ok: true, persona });
   });
 
-  app.post('/api/filters', (req, res) => {
-    const filters = store.updateFilters(req.body || {});
-    broadcast('state_sync', getFullState());
+  app.post('/api/filters', async (req, res) => {
+    const wsObj = req.workspace;
+    const filters = wsObj.store.updateFilters(req.body || {});
+    if (Array.isArray(req.body?.allowlist)) {
+      for (const entry of req.body.allowlist) {
+        if (/\d{8,}/.test(String(entry))) {
+          await wsObj.whatsapp.resolveAndRegisterNumber(entry).catch(() => {});
+        }
+      }
+    }
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
     res.json({ ok: true, filters });
   });
 
-  app.post('/api/filters/toggle-friend', (req, res) => {
-    const filters = store.toggleSelectedFriend(req.body || {});
-    broadcast('state_sync', getFullState());
+  app.post('/api/filters/toggle-friend', async (req, res) => {
+    const wsObj = req.workspace;
+    const filters = wsObj.store.toggleSelectedFriend(req.body || {});
+    const target = req.body?.identifier || req.body?.chatId;
+    if (req.body?.enabled && target && /\d{8,}/.test(String(target))) {
+      await wsObj.whatsapp.resolveAndRegisterNumber(target).catch(() => {});
+    }
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
     res.json({ ok: true, filters });
   });
 
   // Training Examples
   app.post('/api/examples', (req, res) => {
+    const wsObj = req.workspace;
     try {
       if (typeof req.body?.bulkText === 'string') {
-        const pairs = parseTrainingSnippet(req.body.bulkText, store.state.persona.name);
-        const added = pairs.map((p) => store.addExample(p));
-        broadcast('state_sync', getFullState());
-        return res.json({ ok: true, addedCount: added.length, examples: store.state.examples });
+        const pairs = parseTrainingSnippet(req.body.bulkText, wsObj.store.state.persona.name);
+        const added = pairs.map((p) => wsObj.store.addExample(p));
+        broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
+        return res.json({ ok: true, addedCount: added.length, examples: wsObj.store.state.examples });
       }
-      const item = store.addExample(req.body || {});
-      broadcast('state_sync', getFullState());
-      return res.json({ ok: true, item, examples: store.state.examples });
+      const item = wsObj.store.addExample(req.body || {});
+      broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
+      return res.json({ ok: true, item, examples: wsObj.store.state.examples });
     } catch (err) {
       return res.status(400).json({ ok: false, error: err.message });
     }
   });
 
   app.delete('/api/examples/:id', (req, res) => {
-    store.deleteExample(req.params.id);
-    broadcast('state_sync', getFullState());
+    const wsObj = req.workspace;
+    wsObj.store.deleteExample(req.params.id);
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
     res.json({ ok: true });
   });
 
   // Knowledge Base
   app.post('/api/knowledge', (req, res) => {
+    const wsObj = req.workspace;
     try {
-      const item = store.addKnowledge(req.body || {});
-      broadcast('state_sync', getFullState());
-      res.json({ ok: true, item, knowledge: store.state.knowledge });
+      const item = wsObj.store.addKnowledge(req.body || {});
+      broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
+      res.json({ ok: true, item, knowledge: wsObj.store.state.knowledge });
     } catch (err) {
       res.status(400).json({ ok: false, error: err.message });
     }
   });
 
   app.delete('/api/knowledge/:id', (req, res) => {
-    store.deleteKnowledge(req.params.id);
-    broadcast('state_sync', getFullState());
+    const wsObj = req.workspace;
+    wsObj.store.deleteKnowledge(req.params.id);
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
     res.json({ ok: true });
   });
 
   // WhatsApp Connect / Disconnect / Config
   app.post('/api/whatsapp/connect', async (req, res) => {
-    const status = await whatsapp.connect({ forceFresh: Boolean(req.body?.forceFresh) });
+    const wsObj = req.workspace;
+    const status = await wsObj.whatsapp.connect({ forceFresh: Boolean(req.body?.forceFresh) });
     res.json({ ok: true, whatsappStatus: status });
   });
 
   app.post('/api/whatsapp/pairing-code', async (req, res) => {
+    const wsObj = req.workspace;
     try {
-      const pairingCode = await whatsapp.requestPairingCode(req.body?.phoneNumber);
-      res.json({ ok: true, pairingCode, whatsappStatus: whatsapp.getStatus() });
+      const pairingCode = await wsObj.whatsapp.requestPairingCode(req.body?.phoneNumber);
+      res.json({ ok: true, pairingCode, whatsappStatus: wsObj.whatsapp.getStatus() });
     } catch (err) {
       res.status(400).json({ ok: false, error: err.message });
     }
   });
 
   app.post('/api/whatsapp/disconnect', async (req, res) => {
+    const wsObj = req.workspace;
     const unlink = Boolean(req.body?.unlink);
-    const status = await whatsapp.disconnect(unlink);
+    const status = await wsObj.whatsapp.disconnect(unlink);
     res.json({ ok: true, whatsappStatus: status });
   });
 
   app.post('/api/whatsapp/config', (req, res) => {
-    const whatsappConfig = store.updateWhatsappConfig(req.body || {});
-    broadcast('whatsapp_status', whatsapp.getStatus());
+    const wsObj = req.workspace;
+    const whatsappConfig = wsObj.store.updateWhatsappConfig(req.body || {});
+    broadcastToUser(wsObj.userId, 'whatsapp_status', wsObj.whatsapp.getStatus());
     res.json({ ok: true, whatsapp: whatsappConfig });
   });
 
-  // Instagram Connect / Disconnect / Test
+  // Instagram Config / Test
   app.post('/api/instagram/config', (req, res) => {
-    const ig = store.updateInstagramConfig(req.body || {});
-    const igStatus = instagram.getStatus();
-    broadcast('instagram_status', igStatus);
-    broadcast('state_sync', getFullState());
+    const wsObj = req.workspace;
+    const ig = wsObj.store.updateInstagramConfig(req.body || {});
+    const igStatus = wsObj.instagram.getStatus();
+    broadcastToUser(wsObj.userId, 'instagram_status', igStatus);
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
     res.json({ ok: true, instagram: ig, instagramStatus: igStatus });
   });
 
   app.post('/api/instagram/test-webhook', async (req, res) => {
+    const wsObj = req.workspace;
     try {
       const senderId = String(req.body?.senderId || 'ig_friend_demo').trim();
       const friendName = String(req.body?.friendName || '@bestie_demo').trim();
       const text = String(req.body?.text || 'yoo u free tonight?').trim();
-      const result = await instagram.handleIncomingEvent(senderId, text, {
+      const result = await wsObj.instagram.handleIncomingEvent(senderId, text, {
         dryRun: true,
         displayNameOverride: friendName,
       });
-      broadcast('state_sync', getFullState());
+      broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
       res.json({ ok: true, result });
     } catch (err) {
       res.status(500).json({ ok: false, error: err.message });
@@ -187,18 +300,20 @@ export function createAppServer({ dataDir, port = 3847, autoConnectWhatsapp = fa
 
   // Per-Chat Pause / Resume / Manual Send
   app.post('/api/chats/:platform/:chatId/pause', (req, res) => {
+    const wsObj = req.workspace;
     const { platform, chatId } = req.params;
-    const conv = store.setChatPaused(platform, decodeURIComponent(chatId), {
+    const conv = wsObj.store.setChatPaused(platform, decodeURIComponent(chatId), {
       paused: Boolean(req.body?.paused),
       minutes: req.body?.minutes ? Number(req.body.minutes) : null,
       reason: req.body?.paused ? 'Paused manually from dashboard' : '',
     });
-    broadcast('chat_update', conv);
-    broadcast('state_sync', getFullState());
+    broadcastToUser(wsObj.userId, 'chat_update', conv);
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
     res.json({ ok: true, conversation: conv });
   });
 
   app.post('/api/chats/:platform/:chatId/send', async (req, res) => {
+    const wsObj = req.workspace;
     try {
       const platform = req.params.platform;
       const chatId = decodeURIComponent(req.params.chatId);
@@ -207,15 +322,15 @@ export function createAppServer({ dataDir, port = 3847, autoConnectWhatsapp = fa
 
       let event;
       if (platform === 'whatsapp') {
-        event = await whatsapp.sendManualMessage(chatId, text);
+        event = await wsObj.whatsapp.sendManualMessage(chatId, text);
       } else if (platform === 'instagram') {
-        event = await instagram.sendManualMessage(chatId, text);
+        event = await wsObj.instagram.sendManualMessage(chatId, text);
       } else {
-        const resAppend = store.appendMessage(platform, chatId, chatId, 'me', text, { manual: true });
+        const resAppend = wsObj.store.appendMessage(platform, chatId, chatId, 'me', text, { manual: true });
         event = resAppend.event;
-        broadcast('message', event);
+        broadcastToUser(wsObj.userId, 'message', event);
       }
-      broadcast('state_sync', getFullState());
+      broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
       res.json({ ok: true, event });
     } catch (err) {
       res.status(400).json({ ok: false, error: err.message });
@@ -223,22 +338,24 @@ export function createAppServer({ dataDir, port = 3847, autoConnectWhatsapp = fa
   });
 
   app.delete('/api/chats/:platform/:chatId', (req, res) => {
-    store.clearConversation(req.params.platform, decodeURIComponent(req.params.chatId));
-    broadcast('state_sync', getFullState());
+    const wsObj = req.workspace;
+    wsObj.store.clearConversation(req.params.platform, decodeURIComponent(req.params.chatId));
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
     res.json({ ok: true });
   });
 
-  // Built-in Live Simulator ("Chat Like Me" Tester)
+  // Live Simulator
   app.post('/api/simulator/send', async (req, res) => {
+    const wsObj = req.workspace;
     try {
       const friendName = String(req.body?.friendName || 'Sam (Friend)').trim();
       const chatId = `sim_${friendName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
       const text = String(req.body?.text || '').trim();
       if (!text) return res.status(400).json({ ok: false, error: 'Text is required.' });
 
-      store.appendMessage('simulator', chatId, friendName, 'friend', text);
+      wsObj.store.appendMessage('simulator', chatId, friendName, 'friend', text);
       const result = await generateHumanReply({
-        store,
+        store: wsObj.store,
         platform: 'simulator',
         chatId,
         friendName,
@@ -246,20 +363,21 @@ export function createAppServer({ dataDir, port = 3847, autoConnectWhatsapp = fa
       });
 
       for (const bubble of result.bubbles) {
-        store.appendMessage('simulator', chatId, friendName, 'me', bubble, { auto: true });
+        wsObj.store.appendMessage('simulator', chatId, friendName, 'me', bubble, { auto: true });
       }
-      broadcast('state_sync', getFullState());
-      res.json({ ok: true, ...result, conversation: store.getConversation('simulator', chatId) });
+      broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
+      res.json({ ok: true, ...result, conversation: wsObj.store.getConversation('simulator', chatId) });
     } catch (err) {
       res.status(500).json({ ok: false, error: err.message });
     }
   });
 
   // Test AI Provider connectivity
-  app.post('/api/provider/test', async (_req, res) => {
+  app.post('/api/provider/test', async (req, res) => {
+    const wsObj = req.workspace;
     try {
       const result = await generateHumanReply({
-        store,
+        store: wsObj.store,
         platform: 'simulator',
         chatId: '__provider_ping__',
         friendName: 'Tester',
@@ -274,21 +392,24 @@ export function createAppServer({ dataDir, port = 3847, autoConnectWhatsapp = fa
   return {
     app,
     server,
-    store,
-    whatsapp,
-    instagram,
+    auth,
+    manager,
+    store: defaultWs.store,
+    whatsapp: defaultWs.whatsapp,
+    instagram: defaultWs.instagram,
     start: () =>
       new Promise((resolve) => {
         server.listen(port, () => {
           const addr = server.address();
-          if (autoConnectWhatsapp && whatsapp.hasSavedSession()) {
-            whatsapp.connect().catch(() => {});
+          if (autoConnectWhatsapp) {
+            manager.autoConnectSavedSessions();
           }
           resolve(typeof addr === 'object' && addr ? addr.port : port);
         });
       }),
     stop: async () => {
-      await whatsapp.disconnect(false);
+      await manager.stopAll();
+      auth.close();
       await new Promise((resolve) => server.close(resolve));
     },
   };
@@ -299,7 +420,7 @@ if (isMain) {
   const port = Number(process.env.PORT || 3847);
   const instance = createAppServer({ port, autoConnectWhatsapp: true });
   instance.start().then((actualPort) => {
-    console.log(`\n  Personal AI Chat Twin running at http://localhost:${actualPort}\n`);
+    console.log(`\n  ChatAgent running at http://localhost:${actualPort}\n`);
   });
 
   const shutdown = async () => {

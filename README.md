@@ -1,22 +1,16 @@
-# Personal AI Chat Twin (WhatsApp & Instagram)
+# ChatAgent — Personal AI Chat Twin (WhatsApp & Instagram)
 
-A local web control panel that connects to your **WhatsApp** and **Instagram DMs** and replies to your friends **on your behalf like a normal human — or just like you**.
+A mobile-installable (PWA) web app protected by **Google OAuth 2.0** sign-in that connects to your **WhatsApp** and **Instagram DMs** and replies to selected friends like a normal human.
 
 ## Features
 
-- **1-Click Connect & Disconnect**
-  - **WhatsApp:** Scan a QR code directly inside the dashboard (via Baileys). Disconnect without unlinking (for fast 1-click reconnect later) or **Unlink Device** to wipe the session.
-  - **Instagram DMs:** Built-in Meta Messaging Webhook (`/api/instagram/webhook`) with a 1-click Connect / Pause toggle and local DM simulator.
-  - **Global Kill Switch:** Turn all auto-replies ON or OFF instantly from the top bar.
-- **Safety & Human Controls**
-  - **Auto-Pause on Manual Reply:** If you reply to a friend from your phone on WhatsApp, the AI automatically pauses for that friend (configurable minutes) so it never talks over you.
-  - **Allowlist / Blocklist:** Reply to everyone, only selected friends, or everyone except specific contacts.
-  - **Per-Chat Pause & Live Takeover:** Pause any conversation for 15 mins or indefinitely, or send manual replies straight from the Live Inbox.
-- **Train "Talk Like Me"**
-  - **Style & Persona:** Set your name, bio/current status, tone, lowercase mode, emoji level, typing delay, and multi-bubble text splitting.
-  - **Few-Shot Examples & Bulk Chat Importer:** Add `Friend → You` pairs or paste WhatsApp exported chat snippets.
-  - **Personal Knowledge Base:** Add facts/plans/rules retrieved automatically when relevant.
-- **AI Providers:** Google Gemini API, OpenAI-compatible APIs (OpenAI, Groq, OpenRouter), Local Ollama, or built-in Demo Mode (no API key needed to test).
+- **Installable Mobile App (PWA):** Install directly on Android (Chrome → *Install app*) or iPhone (Safari → *Share → Add to Home Screen*) with a mobile-native bottom tab bar and dark `#000000` UI.
+- **Google Account Login (OAuth 2.0):** Secure **Continue with Google** login using Google's official sign-in flow, with signed `HttpOnly` session cookies and Gmail owner-lock so only your account can access your chats.
+- **1-Click Connect & Disconnect:**
+  - **WhatsApp:** Link via QR code or 8-digit phone pairing code (`@whiskeysockets/baileys`). Disconnect anytime without wiping your session, or **Unlink** to clear credentials.
+  - **Instagram DMs:** Official Meta Messaging Webhook (`/api/instagram/webhook`).
+- **Selected Friends Only:** Defaults to `allowlist` mode so only contacts you enable receive auto-replies.
+- **Multilingual & Shortcut Ready:** Understands English, Hindi/Hinglish, Telugu/Tenglish, and common texting shortcuts.
 
 ## Quick Start
 
@@ -25,7 +19,7 @@ npm install
 npm start
 ```
 
-Open `http://localhost:3847` in your browser.
+Open `http://localhost:3847` in your browser (or via an HTTPS tunnel such as `npx cloudflared tunnel --url http://localhost:3847` to install and use from your phone anywhere).
 
 ## Run Tests
 

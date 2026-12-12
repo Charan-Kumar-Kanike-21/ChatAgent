@@ -49,14 +49,17 @@ test('Store masks secrets and enforces allowlist/blocklist filters', () => {
 
   store.toggleSelectedFriend({ identifier: 'Sam', chatId: '917777@s.whatsapp.net', displayName: 'Sam', enabled: true });
   assert.equal(store.isChatAllowed('whatsapp', '917777@s.whatsapp.net', 'Sam'), true);
-  // Also verifies altIds (e.g. LID <-> PN resolution) and unpausing on enable
+  // Also verifies altIds (e.g. LID <-> PN resolution with :0 device suffix & 10-digit matching) and unpausing on enable
   store.setChatPaused('whatsapp', '12345@lid', { paused: true, minutes: 10, reason: 'test' });
-  store.upsertContacts([{ platform: 'whatsapp', chatId: '917777@s.whatsapp.net', displayName: 'Sam', phone: '917777' }]);
-  assert.equal(store.isChatAllowed('whatsapp', '12345@lid', '', ['917777@s.whatsapp.net']), true);
+  store.upsertContacts([{ platform: 'whatsapp', chatId: '919876543210@s.whatsapp.net', lid: '12345@lid', displayName: 'Sam', phone: '919876543210' }]);
+  assert.equal(store.isChatAllowed('whatsapp', '12345@lid', '', ['919876543210:0@s.whatsapp.net']), true);
+  store.updateFilters({ mode: 'allowlist', allowlist: ['9876543210'] });
+  assert.equal(store.isChatAllowed('whatsapp', '12345@lid', '', ['919876543210:0@s.whatsapp.net']), true);
   store.toggleSelectedFriend({ identifier: '12345@lid', chatId: '12345@lid', displayName: 'Sam', enabled: true });
   assert.equal(store.isChatPaused('whatsapp', '12345@lid'), false);
-  store.toggleSelectedFriend({ identifier: 'Sam', chatId: '917777@s.whatsapp.net', displayName: 'Sam', enabled: false });
-  assert.equal(store.isChatAllowed('whatsapp', '917777@s.whatsapp.net', 'Sam'), false);
+  store.toggleSelectedFriend({ identifier: 'Sam', chatId: '919876543210@s.whatsapp.net', displayName: 'Sam', enabled: false });
+  store.updateFilters({ mode: 'allowlist', allowlist: [] });
+  assert.equal(store.isChatAllowed('whatsapp', '919876543210@s.whatsapp.net', 'Sam'), false);
 
   store.updateFilters({ mode: 'blocklist', blocklist: ['Boss'] });
   assert.equal(store.isChatAllowed('whatsapp', '111@s.whatsapp.net', 'Boss'), false);
@@ -223,3 +226,154 @@ test('Server HTTP API, Simulator, and Instagram Webhook verification work end-to
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Google Auth session enforcement, owner email lock, and PWA assets work cleanly', async () => {
+  const dir = makeTmpDir();
+  const srv = createAppServer({ dataDir: dir, port: 0, requireAuth: 'auto' });
+  const port = await srv.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 0. Health check endpoint
+    const healthRes = await fetch(`${baseUrl}/healthz`);
+    assert.equal(healthRes.status, 200);
+
+    // 1. PWA manifest, service worker, and icons load cleanly
+    const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.background_color, '#000000');
+
+    const swRes = await fetch(`${baseUrl}/sw.js`);
+    assert.equal(swRes.status, 200);
+    const icon192 = await fetch(`${baseUrl}/icons/icon-192.png`);
+    assert.equal(icon192.status, 200);
+    const icon512 = await fetch(`${baseUrl}/icons/icon-512.png`);
+    assert.equal(icon512.status, 200);
+
+    // 2. Initial Google OAuth setup
+    const setupRes = await fetch(`${baseUrl}/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        googleClientId: 'test-client-id.apps.googleusercontent.com',
+        googleClientSecret: 'test-client-secret',
+        allowedEmail: 'owner@gmail.com',
+      }),
+    });
+    assert.equal(setupRes.status, 200);
+
+    // 3. Unauthenticated /api/state is now blocked with 401
+    const unauthApi = await fetch(`${baseUrl}/api/state`);
+    assert.equal(unauthApi.status, 401);
+
+    // Unauthenticated /auth/setup overwrite is also blocked with 401
+    const unauthSetup = await fetch(`${baseUrl}/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ googleClientId: 'hijack', googleClientSecret: 'hijack' }),
+    });
+    assert.equal(unauthSetup.status, 401);
+
+    // 4. Signed session cookie grants access only to owner email
+    const wrongCookie = srv.auth.signSession({ sub: '2', email: 'stranger@gmail.com', name: 'Stranger' });
+    assert.equal(srv.auth.verifySessionToken(wrongCookie), null);
+
+    const ownerCookie = srv.auth.signSession({ sub: '1', email: 'owner@gmail.com', name: 'Owner' });
+    assert.equal(srv.auth.verifySessionToken(ownerCookie)?.email, 'owner@gmail.com');
+
+    const authedApi = await fetch(`${baseUrl}/api/state`, {
+      headers: { Cookie: `chatagent_session=${encodeURIComponent(ownerCookie)}` },
+    });
+    assert.equal(authedApi.status, 200);
+
+    // 5. Auth status reflects authenticated user and never leaks client secret
+    const statusRes = await fetch(`${baseUrl}/auth/status`, {
+      headers: { Cookie: `chatagent_session=${encodeURIComponent(ownerCookie)}` },
+    });
+    const statusJson = await statusRes.json();
+    assert.equal(statusJson.authenticated, true);
+    assert.equal(statusJson.user.email, 'owner@gmail.com');
+    assert.equal('googleClientSecret' in statusJson, false);
+
+    // 6. Multi-user registration (SQLite), validation, duplicate check, login, and isolated workspaces
+    const invalidEmailRes = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Bad', email: 'not-an-email', password: 'password123', confirmPassword: 'password123' }),
+    });
+    assert.equal(invalidEmailRes.status, 400);
+
+    const regRes = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Owner', email: 'owner@gmail.com', password: 'myAppPassword123', confirmPassword: 'myAppPassword123' }),
+    });
+    assert.equal(regRes.status, 201);
+    const regCookie = regRes.headers.get('set-cookie').split(';')[0];
+
+    const dupRes = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Owner', email: 'owner@gmail.com', password: 'myAppPassword123', confirmPassword: 'myAppPassword123' }),
+    });
+    assert.equal(dupRes.status, 409);
+
+    const badLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'owner@gmail.com', password: 'wrongPassword' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    const goodLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'owner@gmail.com', password: 'myAppPassword123' }),
+    });
+    assert.equal(goodLogin.status, 200);
+    assert.ok(goodLogin.headers.get('set-cookie')?.includes('chatagent_session='));
+
+    // Add friend to owner workspace and verify a second user has an isolated empty allowlist
+    await fetch(`${baseUrl}/api/filters/toggle-friend`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: regCookie },
+      body: JSON.stringify({ identifier: '9876543210', enabled: true }),
+    });
+    await fetch(`${baseUrl}/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: regCookie },
+      body: JSON.stringify({ allowedEmails: [] }),
+    });
+    const user2Reg = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'User Two', email: 'two@gmail.com', password: 'password456', confirmPassword: 'password456' }),
+    });
+    assert.equal(user2Reg.status, 201);
+    const user2Cookie = user2Reg.headers.get('set-cookie').split(';')[0];
+    const user2State = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: user2Cookie } }).then((r) => r.json());
+    assert.deepEqual(user2State.filters.allowlist, []);
+
+    // 7. Instagram OAuth redirect and disconnect flow
+    await fetch(`${baseUrl}/api/instagram/config`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `chatagent_session=${encodeURIComponent(ownerCookie)}`,
+      },
+      body: JSON.stringify({ metaAppId: '123456', appSecret: 'sec123' }),
+    });
+    const igOAuth = await fetch(`${baseUrl}/api/instagram/oauth/start`, {
+      redirect: 'manual',
+      headers: { Cookie: `chatagent_session=${encodeURIComponent(ownerCookie)}` },
+    });
+    assert.equal(igOAuth.status, 302);
+    assert.ok(igOAuth.headers.get('location')?.includes('api.instagram.com') || igOAuth.headers.get('location')?.includes('instagram.com/oauth/authorize'));
+  } finally {
+    await srv.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
