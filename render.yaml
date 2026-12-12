@@ -2,17 +2,13 @@ services:
   - type: web
     name: chatagent
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /healthz
-    disk:
-      name: chatagent-data
-      mountPath: /app/data
-      sizeGB: 1
     envVars:
       - key: PORT
         value: 3847
       - key: DATA_DIR
-        value: /app/data
+        value: /tmp/chatagent-data
       - key: SESSION_SECRET
         generateValue: true
       - key: PUBLIC_URL
