@@ -159,6 +159,7 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
       ? `/api/instagram/u/${wsObj.userId}/webhook`
       : '/api/instagram/webhook';
     state.isAdmin = req.authUser ? auth.isAdmin(req.authUser) : false;
+    state.isPrimaryAdmin = req.authUser ? auth.isPrimaryAdmin(req.authUser) : false;
     res.json(state);
   });
 
@@ -199,6 +200,8 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
     return res.json({
       ok: true,
       dbPath: auth.dbPath,
+      isPrimaryAdmin: auth.isPrimaryAdmin(req.authUser),
+      grantedAdmins: auth.listGrantedAdminEmails(),
       totalUsers: users.length,
       activeWhatsapp,
       activeInstagram,
@@ -206,6 +209,20 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
       totalMessages,
       users,
     });
+  });
+
+  // Grant or revoke admin role by email (Strictly only kanikecharankumar21@gmail.com)
+  app.post('/api/admin/admins', (req, res) => {
+    try {
+      const { email, action = 'grant' } = req.body || {};
+      const result =
+        action === 'revoke'
+          ? auth.revokeAdminByEmail(email, req.authUser)
+          : auth.grantAdminByEmail(email, req.authUser);
+      res.json({ ok: true, ...result, grantedAdmins: auth.listGrantedAdminEmails() });
+    } catch (err) {
+      res.status(err.statusCode || 400).json({ ok: false, error: err.message });
+    }
   });
 
   app.post('/api/settings', (req, res) => {

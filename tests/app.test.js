@@ -360,15 +360,59 @@ test('Google Auth session enforcement, owner email lock, and PWA assets work cle
     const user2State = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: user2Cookie } }).then((r) => r.json());
     assert.deepEqual(user2State.filters.allowlist, []);
 
-    // Verify Admin Database Overview: first user (admin) sees all users without password_hash; second user gets 403
-    const adminOverview = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: regCookie } }).then((r) => r.json());
+    // Verify ONLY kanikecharankumar21@gmail.com is primary admin; other users start as 'user' and get 403
+    const nonAdminRes1 = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: regCookie } });
+    assert.equal(nonAdminRes1.status, 403);
+    const nonAdminRes2 = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: user2Cookie } });
+    assert.equal(nonAdminRes2.status, 403);
+
+    const primaryReg = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Charan',
+        email: 'kanikecharankumar21@gmail.com',
+        password: 'adminPassword123',
+        confirmPassword: 'adminPassword123',
+      }),
+    });
+    assert.equal(primaryReg.status, 201);
+    const primaryCookie = primaryReg.headers.get('set-cookie').split(';')[0];
+
+    const adminOverview = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: primaryCookie } }).then((r) => r.json());
     assert.equal(adminOverview.ok, true);
-    assert.equal(adminOverview.totalUsers, 2);
-    assert.equal(adminOverview.users.some((u) => u.email === 'owner@gmail.com' && u.role === 'admin'), true);
+    assert.equal(adminOverview.isPrimaryAdmin, true);
+    assert.equal(adminOverview.totalUsers, 3);
+    assert.equal(adminOverview.users.filter((u) => u.role === 'admin').length, 1);
+    assert.equal(adminOverview.users.some((u) => u.email === 'kanikecharankumar21@gmail.com' && u.role === 'admin'), true);
     assert.equal(adminOverview.users.some((u) => 'password_hash' in u), false);
 
-    const nonAdminRes = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: user2Cookie } });
-    assert.equal(nonAdminRes.status, 403);
+    // Primary admin promotes two@gmail.com; promoted admin can view overview but cannot promote/demote others
+    const grantRes = await fetch(`${baseUrl}/api/admin/admins`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: primaryCookie },
+      body: JSON.stringify({ email: 'two@gmail.com', action: 'grant' }),
+    });
+    assert.equal(grantRes.status, 200);
+
+    const user2Overview = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: user2Cookie } });
+    assert.equal(user2Overview.status, 200);
+    const user2GrantAttempt = await fetch(`${baseUrl}/api/admin/admins`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: user2Cookie },
+      body: JSON.stringify({ email: 'owner@gmail.com', action: 'grant' }),
+    });
+    assert.equal(user2GrantAttempt.status, 403);
+
+    // Primary admin revokes two@gmail.com back to user
+    const revokeRes = await fetch(`${baseUrl}/api/admin/admins`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: primaryCookie },
+      body: JSON.stringify({ email: 'two@gmail.com', action: 'revoke' }),
+    });
+    assert.equal(revokeRes.status, 200);
+    const user2AfterRevoke = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: user2Cookie } });
+    assert.equal(user2AfterRevoke.status, 403);
 
     // 7. Instagram OAuth redirect and disconnect flow
     await fetch(`${baseUrl}/api/instagram/config`, {

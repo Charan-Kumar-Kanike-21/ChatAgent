@@ -178,13 +178,42 @@ async function refreshAdminOverview() {
     $('statActiveIg').textContent = data.activeInstagram ?? 0;
     $('statTotalMsgs').textContent = data.totalMessages ?? 0;
 
+    const isPrimary = Boolean(data.isPrimaryAdmin || appState?.isPrimaryAdmin || authState?.user?.isPrimaryAdmin);
+    $('primaryAdminControls')?.classList.toggle('hidden', !isPrimary);
+
+    if (isPrimary && $('grantedAdminChips')) {
+      const grants = data.grantedAdmins || [];
+      $('grantedAdminChips').innerHTML = grants.length
+        ? grants
+            .map(
+              (g) => `
+              <span class="friend-chip">
+                ${escapeHtml(g.email)}
+                <button type="button" data-revoke-admin="${escapeHtml(g.email)}" title="Remove admin">✕</button>
+              </span>`
+            )
+            .join('')
+        : '<span class="muted">Only kanikecharankumar21@gmail.com is admin right now.</span>';
+
+      $('grantedAdminChips').querySelectorAll('[data-revoke-admin]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await api('/api/admin/admins', 'POST', { email: btn.dataset.revokeAdmin, action: 'revoke' });
+          await refreshAdminOverview();
+          showToast(`Removed admin from ${btn.dataset.revokeAdmin}`);
+        });
+      });
+    }
+
     $('adminUsersList').innerHTML =
       (data.users || [])
         .map(
           (u) => `
           <div class="list-card">
             <div>
-              <div><strong>${escapeHtml(u.name)}</strong> ${u.role === 'admin' ? '<span class="tag allowed">admin</span>' : ''}</div>
+              <div>
+                <strong>${escapeHtml(u.name)}</strong>
+                ${u.isPrimaryAdmin ? '<span class="tag allowed">primary admin</span>' : u.role === 'admin' ? '<span class="tag allowed">admin</span>' : ''}
+              </div>
               <div class="muted">${escapeHtml(u.email)} • ${escapeHtml(u.authMethod)} • Joined ${new Date(u.createdAt).toLocaleDateString()}</div>
             </div>
             <div style="text-align:right; font-size:0.75rem; color:var(--text-secondary);">
@@ -674,6 +703,19 @@ function bindEvents() {
   $('refreshAdminBtn')?.addEventListener('click', async () => {
     await refreshAdminOverview();
     showToast('User database stats refreshed');
+  });
+  $('grantAdminForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = $('grantAdminEmailInput').value.trim();
+    if (!email) return;
+    try {
+      await api('/api/admin/admins', 'POST', { email, action: 'grant' });
+      $('grantAdminEmailInput').value = '';
+      await refreshAdminOverview();
+      showToast(`Granted admin access to ${email}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
   });
 
   if ((isMobileDevice || new URLSearchParams(window.location.search).get('install') === '1') && !isStandalone && !localStorage.getItem('chatagent_web_choice')) {

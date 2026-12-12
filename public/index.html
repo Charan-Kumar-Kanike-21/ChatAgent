@@ -767,6 +767,16 @@
                   </div>
                 </div>
 
+                <!-- Grant Admin Access (Primary Admin Only) -->
+                <div id="primaryAdminControls" class="hidden mt-14">
+                  <label class="field-label" for="grantAdminEmailInput">Make Another User Admin (by email)</label>
+                  <form id="grantAdminForm" class="input-group">
+                    <input type="email" id="grantAdminEmailInput" placeholder="friend@gmail.com" required />
+                    <button type="submit" class="btn btn-primary">Make Admin</button>
+                  </form>
+                  <div class="chip-list mt-10" id="grantedAdminChips"></div>
+                </div>
+
                 <div class="item-list mt-12" id="adminUsersList">
                   <div class="empty-state">Loading users...</div>
                 </div>

@@ -8,6 +8,7 @@ const SESSION_COOKIE = 'chatagent_session';
 const STATE_COOKIE = 'chatagent_oauth_state';
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+export const PRIMARY_ADMIN_EMAIL = 'kanikecharankumar21@gmail.com';
 
 function base64UrlEncode(input) {
   return Buffer.from(input).toString('base64url');
@@ -92,14 +93,30 @@ export class AuthManager {
         role TEXT NOT NULL DEFAULT 'user',
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS admin_grants (
+        email TEXT PRIMARY KEY,
+        granted_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
     // Safe migration for existing databases created before role column
     const cols = this.db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
     if (!cols.includes('role')) {
       this.db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
-      const first = this.db.prepare('SELECT id FROM users ORDER BY created_at ASC LIMIT 1').get();
-      if (first?.id) {
-        this.db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(first.id);
+    }
+    // Enforce kanikecharankumar21@gmail.com as primary admin and demote unauthorized legacy admins
+    this._syncAdminRolesWithGrants();
+  }
+
+  _syncAdminRolesWithGrants() {
+    const grantedRows = this.db.prepare('SELECT email FROM admin_grants').all();
+    const allowedAdminSet = new Set([PRIMARY_ADMIN_EMAIL, ...grantedRows.map((r) => r.email.toLowerCase())]);
+    const allUsers = this.db.prepare('SELECT id, email, role FROM users').all();
+    for (const u of allUsers) {
+      const shouldBeAdmin = allowedAdminSet.has(String(u.email || '').toLowerCase());
+      const targetRole = shouldBeAdmin ? 'admin' : 'user';
+      if (u.role !== targetRole) {
+        this.db.prepare('UPDATE users SET role = ? WHERE id = ?').run(targetRole, u.id);
       }
     }
   }
@@ -193,26 +210,73 @@ export class AuthManager {
   }
 
   _getAdminEmails() {
-    return String(process.env.ADMIN_EMAILS || '')
+    const granted = this.db.prepare('SELECT email FROM admin_grants').all().map((r) => r.email.toLowerCase());
+    const fromEnv = String(process.env.ADMIN_EMAILS || '')
       .split(',')
       .map((e) => e.trim().toLowerCase())
       .filter(Boolean);
+    return [...new Set([PRIMARY_ADMIN_EMAIL, ...granted, ...fromEnv])];
   }
 
   _resolveRoleForNewUser(email) {
-    const adminEmails = this._getAdminEmails();
-    if (adminEmails.includes(String(email || '').toLowerCase())) return 'admin';
-    if (this.getUserCount() === 0) return 'admin';
-    return 'user';
+    const clean = String(email || '').trim().toLowerCase();
+    return this._getAdminEmails().includes(clean) ? 'admin' : 'user';
+  }
+
+  isPrimaryAdmin(user) {
+    if (!user) return false;
+    return String(user.email || '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
   }
 
   isAdmin(user) {
     if (!user) return false;
-    const email = String(user.email || '').toLowerCase();
+    const email = String(user.email || '').trim().toLowerCase();
     if (email && this._getAdminEmails().includes(email)) return true;
     const id = user.userId || user.id || user.sub;
     const dbUser = id ? this.getUserById(id) : email ? this.getUserByEmail(email) : null;
     return dbUser?.role === 'admin';
+  }
+
+  grantAdminByEmail(targetEmail, actorUser) {
+    if (!this.isPrimaryAdmin(actorUser)) {
+      const err = new Error(`Only ${PRIMARY_ADMIN_EMAIL} can grant admin access.`);
+      err.statusCode = 403;
+      throw err;
+    }
+    const clean = String(targetEmail || '').trim().toLowerCase();
+    if (!isValidEmail(clean)) {
+      throw new Error('Enter a valid email address.');
+    }
+    if (clean === PRIMARY_ADMIN_EMAIL) {
+      return { email: clean, role: 'admin' };
+    }
+    this.db
+      .prepare('INSERT OR REPLACE INTO admin_grants (email, granted_by, created_at) VALUES (?, ?, ?)')
+      .run(clean, PRIMARY_ADMIN_EMAIL, Date.now());
+    this.db.prepare("UPDATE users SET role = 'admin' WHERE email = ?").run(clean);
+    return { email: clean, role: 'admin' };
+  }
+
+  revokeAdminByEmail(targetEmail, actorUser) {
+    if (!this.isPrimaryAdmin(actorUser)) {
+      const err = new Error(`Only ${PRIMARY_ADMIN_EMAIL} can remove admin access.`);
+      err.statusCode = 403;
+      throw err;
+    }
+    const clean = String(targetEmail || '').trim().toLowerCase();
+    if (clean === PRIMARY_ADMIN_EMAIL) {
+      throw new Error(`Cannot remove primary admin (${PRIMARY_ADMIN_EMAIL}).`);
+    }
+    this.db.prepare('DELETE FROM admin_grants WHERE email = ?').run(clean);
+    this.db.prepare("UPDATE users SET role = 'user' WHERE email = ?").run(clean);
+    return { email: clean, role: 'user' };
+  }
+
+  listGrantedAdminEmails() {
+    return this.db
+      .prepare('SELECT email, created_at FROM admin_grants ORDER BY created_at DESC')
+      .all()
+      .map((r) => ({ email: r.email, createdAt: r.created_at }));
   }
 
   listUsersForAdmin() {
@@ -223,7 +287,8 @@ export class AuthManager {
       id: r.id,
       name: r.name,
       email: r.email,
-      role: r.role || 'user',
+      role: this.isAdmin(r) ? 'admin' : 'user',
+      isPrimaryAdmin: r.email.toLowerCase() === PRIMARY_ADMIN_EMAIL,
       authMethod: r.google_sub && r.password_hash ? 'Google + Email' : r.google_sub ? 'Google' : 'Email',
       createdAt: r.created_at,
     }));
@@ -482,6 +547,7 @@ export class AuthManager {
               name: user.name,
               picture: user.picture,
               isAdmin: this.isAdmin(user),
+              isPrimaryAdmin: this.isPrimaryAdmin(user),
             }
           : null,
         ...this.getPublicConfig(req),
