@@ -705,17 +705,37 @@
                   </div>
                   <div class="field">
                     <label for="accClientSecret">Google Client Secret</label>
-                    <input type="password" id="accClientSecret" placeholder="Leave blank to keep existing" />
+                    <div class="password-wrap">
+                      <input type="password" id="accClientSecret" placeholder="Leave blank to keep existing" />
+                      <button type="button" class="eye-btn" data-toggle-pw="accClientSecret">Show</button>
+                    </div>
                   </div>
                   <div class="field">
                     <label for="accPublicUrl">Public HTTPS URL (for mobile access over tunnel/domain)</label>
-                    <input type="text" id="accPublicUrl" placeholder="e.g. https://my-chatagent.trycloudflare.com" />
+                    <input type="text" id="accPublicUrl" placeholder="e.g. https://chatagent.onrender.com" />
                   </div>
                   <div class="button-row">
                     <button type="submit" class="btn btn-primary">Save Auth Settings</button>
                     <button type="button" class="btn btn-danger" id="accLogoutBtn">Sign Out</button>
                   </div>
                 </form>
+
+                <details class="guide-box mt-14">
+                  <summary>24/7 Keep-Alive (Prevent Render Free Sleep)</summary>
+                  <div class="form-stack mt-10">
+                    <div class="field">
+                      <label for="healthKeepAliveUrl">UptimeRobot / Monitor Ping URL</label>
+                      <div class="input-group">
+                        <input type="text" id="healthKeepAliveUrl" readonly />
+                        <button type="button" class="btn btn-small btn-secondary" id="copyHealthUrlBtn">Copy</button>
+                      </div>
+                    </div>
+                    <ol>
+                      <li><strong>UptimeRobot (Recommended, free):</strong> Create an HTTP(s) monitor every <strong>5 minutes</strong> pointing to the <code>/healthz</code> URL above.</li>
+                      <li><strong>GitHub Actions (Built-in):</strong> In your GitHub Repo → <em>Settings → Secrets and variables → Actions → Variables</em>, add <code>APP_URL</code> set to your Render URL.</li>
+                    </ol>
+                  </div>
+                </details>
               </article>
             </div>
           </div>

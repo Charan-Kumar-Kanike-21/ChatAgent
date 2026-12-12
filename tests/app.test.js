@@ -234,9 +234,13 @@ test('Google Auth session enforcement, owner email lock, and PWA assets work cle
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    // 0. Health check endpoint
+    // 0. Health check endpoints (GET & HEAD for UptimeRobot / Render)
     const healthRes = await fetch(`${baseUrl}/healthz`);
     assert.equal(healthRes.status, 200);
+    const headHealth = await fetch(`${baseUrl}/healthz`, { method: 'HEAD' });
+    assert.equal(headHealth.status, 200);
+    const pingRes = await fetch(`${baseUrl}/ping`);
+    assert.equal(pingRes.status, 200);
 
     // 1. PWA manifest, service worker, and icons load cleanly
     const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);

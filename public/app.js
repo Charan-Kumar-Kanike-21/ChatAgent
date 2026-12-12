@@ -158,6 +158,10 @@ function renderAuthInfo() {
   $('accAllowedEmails').value = (cfg.allowedEmails || []).join(', ');
   $('accPublicUrl').value = cfg.publicUrl || '';
   $('accClientHint').textContent = cfg.googleClientIdPreview ? `(Saved: ${cfg.googleClientIdPreview})` : '(Not set)';
+  const originBase = cfg.publicUrl || window.location.origin;
+  if ($('healthKeepAliveUrl')) {
+    $('healthKeepAliveUrl').value = `${originBase.replace(/\/+$/, '')}/healthz`;
+  }
 }
 
 function renderQuickSteps() {
@@ -627,6 +631,10 @@ function bindEvents() {
   $('copyMobileLinkBtn').addEventListener('click', () => {
     navigator.clipboard.writeText($('mobileShareUrl').value);
     showToast('Mobile app link copied');
+  });
+  $('copyHealthUrlBtn')?.addEventListener('click', () => {
+    navigator.clipboard.writeText($('healthKeepAliveUrl').value);
+    showToast('Health check URL copied for UptimeRobot');
   });
 
   if ((isMobileDevice || new URLSearchParams(window.location.search).get('install') === '1') && !isStandalone && !localStorage.getItem('chatagent_web_choice')) {

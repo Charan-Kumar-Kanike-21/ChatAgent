@@ -62,10 +62,14 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
   );
   app.use(express.static(PUBLIC_DIR));
 
-  // Cloud health check
-  app.get('/healthz', (_req, res) => {
-    res.json({ ok: true, uptime: Math.round(process.uptime()) });
-  });
+  // Cloud & UptimeRobot health checks (supports both GET and HEAD)
+  const handleHealth = (_req, res) => {
+    res.status(200).json({ ok: true, uptime: Math.round(process.uptime()), timestamp: Date.now() });
+  };
+  app.get('/healthz', handleHealth);
+  app.head('/healthz', (_req, res) => res.sendStatus(200));
+  app.get('/ping', handleHealth);
+  app.head('/ping', (_req, res) => res.sendStatus(200));
 
   const server = http.createServer(app);
 
