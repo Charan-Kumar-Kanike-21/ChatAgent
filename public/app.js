@@ -164,6 +164,40 @@ function renderAuthInfo() {
   }
 }
 
+async function refreshAdminOverview() {
+  const card = $('adminDbCard');
+  if (!card) return;
+  const isAdmin = Boolean(appState?.isAdmin || authState?.user?.isAdmin);
+  card.classList.toggle('hidden', !isAdmin);
+  if (!isAdmin) return;
+
+  try {
+    const data = await api('/api/admin/overview');
+    $('statTotalUsers').textContent = data.totalUsers ?? 0;
+    $('statActiveWa').textContent = data.activeWhatsapp ?? 0;
+    $('statActiveIg').textContent = data.activeInstagram ?? 0;
+    $('statTotalMsgs').textContent = data.totalMessages ?? 0;
+
+    $('adminUsersList').innerHTML =
+      (data.users || [])
+        .map(
+          (u) => `
+          <div class="list-card">
+            <div>
+              <div><strong>${escapeHtml(u.name)}</strong> ${u.role === 'admin' ? '<span class="tag allowed">admin</span>' : ''}</div>
+              <div class="muted">${escapeHtml(u.email)} • ${escapeHtml(u.authMethod)} • Joined ${new Date(u.createdAt).toLocaleDateString()}</div>
+            </div>
+            <div style="text-align:right; font-size:0.75rem; color:var(--text-secondary);">
+              <div>WA: ${escapeHtml(u.whatsappStatus)}</div>
+              <div>${u.selectedFriendsCount} friends • ${u.messagesCount} msgs</div>
+            </div>
+          </div>`
+        )
+        .join('') || '<div class="empty-state">No registered users yet.</div>';
+  } catch {
+    // ignore if non-admin
+  }
+}
 function renderQuickSteps() {
   const waOk = appState?.whatsappStatus?.status === 'connected';
   const igOk = appState?.instagramStatus?.status === 'connected';
@@ -540,6 +574,7 @@ function renderAll() {
   renderInbox();
   renderTraining();
   renderSettingsAndSimulator();
+  refreshAdminOverview();
 }
 
 function connectWebSocket() {
@@ -635,6 +670,10 @@ function bindEvents() {
   $('copyHealthUrlBtn')?.addEventListener('click', () => {
     navigator.clipboard.writeText($('healthKeepAliveUrl').value);
     showToast('Health check URL copied for UptimeRobot');
+  });
+  $('refreshAdminBtn')?.addEventListener('click', async () => {
+    await refreshAdminOverview();
+    showToast('User database stats refreshed');
   });
 
   if ((isMobileDevice || new URLSearchParams(window.location.search).get('install') === '1') && !isStandalone && !localStorage.getItem('chatagent_web_choice')) {

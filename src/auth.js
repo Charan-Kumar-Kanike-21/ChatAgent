@@ -89,9 +89,19 @@ export class AuthManager {
         password_hash TEXT,
         google_sub TEXT,
         picture TEXT,
+        role TEXT NOT NULL DEFAULT 'user',
         created_at INTEGER NOT NULL
       );
     `);
+    // Safe migration for existing databases created before role column
+    const cols = this.db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+    if (!cols.includes('role')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
+      const first = this.db.prepare('SELECT id FROM users ORDER BY created_at ASC LIMIT 1').get();
+      if (first?.id) {
+        this.db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(first.id);
+      }
+    }
   }
 
   _loadConfig() {
@@ -174,12 +184,49 @@ export class AuthManager {
   getUserByEmail(email) {
     const clean = String(email || '').trim().toLowerCase();
     if (!clean) return null;
-    return this.db.prepare('SELECT id, name, email, password_hash, google_sub, picture, created_at FROM users WHERE email = ?').get(clean) || null;
+    return this.db.prepare('SELECT id, name, email, password_hash, google_sub, picture, role, created_at FROM users WHERE email = ?').get(clean) || null;
   }
 
   getUserById(id) {
     if (!id) return null;
-    return this.db.prepare('SELECT id, name, email, google_sub, picture, created_at FROM users WHERE id = ?').get(String(id)) || null;
+    return this.db.prepare('SELECT id, name, email, google_sub, picture, role, created_at FROM users WHERE id = ?').get(String(id)) || null;
+  }
+
+  _getAdminEmails() {
+    return String(process.env.ADMIN_EMAILS || '')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  _resolveRoleForNewUser(email) {
+    const adminEmails = this._getAdminEmails();
+    if (adminEmails.includes(String(email || '').toLowerCase())) return 'admin';
+    if (this.getUserCount() === 0) return 'admin';
+    return 'user';
+  }
+
+  isAdmin(user) {
+    if (!user) return false;
+    const email = String(user.email || '').toLowerCase();
+    if (email && this._getAdminEmails().includes(email)) return true;
+    const id = user.userId || user.id || user.sub;
+    const dbUser = id ? this.getUserById(id) : email ? this.getUserByEmail(email) : null;
+    return dbUser?.role === 'admin';
+  }
+
+  listUsersForAdmin() {
+    const rows = this.db
+      .prepare('SELECT id, name, email, role, password_hash, google_sub, created_at FROM users ORDER BY created_at DESC')
+      .all();
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      email: r.email,
+      role: r.role || 'user',
+      authMethod: r.google_sub && r.password_hash ? 'Google + Email' : r.google_sub ? 'Google' : 'Email',
+      createdAt: r.created_at,
+    }));
   }
 
   listAllUserIds() {
@@ -227,11 +274,12 @@ export class AuthManager {
 
     const id = `usr_${crypto.randomBytes(8).toString('hex')}`;
     const passwordHash = hashPassword(password);
+    const role = this._resolveRoleForNewUser(cleanEmail);
     this.db
       .prepare(
-        'INSERT INTO users (id, name, email, password_hash, google_sub, picture, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO users (id, name, email, password_hash, google_sub, picture, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       )
-      .run(id, cleanName, cleanEmail, passwordHash, '', '', Date.now());
+      .run(id, cleanName, cleanEmail, passwordHash, '', '', role, Date.now());
 
     return {
       id,
@@ -239,6 +287,8 @@ export class AuthManager {
       email: cleanEmail,
       name: cleanName,
       picture: '',
+      role,
+      isAdmin: role === 'admin',
     };
   }
 
@@ -255,6 +305,8 @@ export class AuthManager {
       email: row.email,
       name: row.name,
       picture: row.picture || '',
+      role: row.role || 'user',
+      isAdmin: this.isAdmin(row),
     };
   }
 
@@ -273,15 +325,18 @@ export class AuthManager {
         email: existing.email,
         name: existing.name || cleanName,
         picture: picture || existing.picture || '',
+        role: existing.role || 'user',
+        isAdmin: this.isAdmin(existing),
       };
     }
 
     const id = `usr_${crypto.randomBytes(8).toString('hex')}`;
+    const role = this._resolveRoleForNewUser(cleanEmail);
     this.db
       .prepare(
-        'INSERT INTO users (id, name, email, password_hash, google_sub, picture, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO users (id, name, email, password_hash, google_sub, picture, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       )
-      .run(id, cleanName, cleanEmail, null, String(sub || ''), String(picture || ''), Date.now());
+      .run(id, cleanName, cleanEmail, null, String(sub || ''), String(picture || ''), role, Date.now());
 
     return {
       id,
@@ -289,6 +344,8 @@ export class AuthManager {
       email: cleanEmail,
       name: cleanName,
       picture: picture || '',
+      role,
+      isAdmin: role === 'admin',
     };
   }
 
@@ -418,7 +475,15 @@ export class AuthManager {
       const user = this.getSessionFromRequest(req);
       res.json({
         authenticated: Boolean(user),
-        user: user ? { id: user.userId || user.sub, email: user.email, name: user.name, picture: user.picture } : null,
+        user: user
+          ? {
+              id: user.userId || user.sub,
+              email: user.email,
+              name: user.name,
+              picture: user.picture,
+              isAdmin: this.isAdmin(user),
+            }
+          : null,
         ...this.getPublicConfig(req),
       });
     });

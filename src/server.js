@@ -158,7 +158,54 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
     state.instagramWebhookUrl = wsObj.userId !== 'default'
       ? `/api/instagram/u/${wsObj.userId}/webhook`
       : '/api/instagram/webhook';
+    state.isAdmin = req.authUser ? auth.isAdmin(req.authUser) : false;
     res.json(state);
+  });
+
+  // Admin Database & User Usage Overview (Admin/Owner Only)
+  app.get('/api/admin/overview', (req, res) => {
+    if (isAuthRequired() && !auth.isAdmin(req.authUser)) {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    const dbUsers = auth.listUsersForAdmin();
+    let activeWhatsapp = 0;
+    let activeInstagram = 0;
+    let totalChats = 0;
+    let totalMessages = 0;
+
+    const users = dbUsers.map((u) => {
+      const uWs = manager.getWorkspace(u.id);
+      const waStatus = uWs.whatsapp.getStatus().status;
+      const igStatus = uWs.instagram.getStatus().status;
+      const convs = Object.values(uWs.store.state.conversations || {});
+      const chatsCount = convs.filter((c) => c.platform !== 'simulator').length;
+      const messagesCount = convs.reduce((sum, c) => sum + (c.messages?.length || 0), 0);
+
+      if (waStatus === 'connected') activeWhatsapp += 1;
+      if (igStatus === 'connected') activeInstagram += 1;
+      totalChats += chatsCount;
+      totalMessages += messagesCount;
+
+      return {
+        ...u,
+        whatsappStatus: waStatus,
+        instagramStatus: igStatus,
+        selectedFriendsCount: (uWs.store.state.filters?.allowlist || []).length,
+        chatsCount,
+        messagesCount,
+      };
+    });
+
+    return res.json({
+      ok: true,
+      dbPath: auth.dbPath,
+      totalUsers: users.length,
+      activeWhatsapp,
+      activeInstagram,
+      totalChats,
+      totalMessages,
+      users,
+    });
   });
 
   app.post('/api/settings', (req, res) => {

@@ -737,6 +737,40 @@
                   </div>
                 </details>
               </article>
+
+              <!-- ADMIN DATABASE & USERS CARD (Visible only to Admin/Owner) -->
+              <article class="card hidden" id="adminDbCard">
+                <div class="card-head">
+                  <div>
+                    <h2>User Database &amp; App Usage</h2>
+                    <p class="muted">Registered accounts in SQLite (visible only to you as Admin)</p>
+                  </div>
+                  <button type="button" class="btn btn-small btn-secondary" id="refreshAdminBtn">Refresh</button>
+                </div>
+
+                <div class="admin-stats-grid">
+                  <div class="stat-box">
+                    <span class="stat-num" id="statTotalUsers">0</span>
+                    <span class="stat-label">Total Users</span>
+                  </div>
+                  <div class="stat-box">
+                    <span class="stat-num" id="statActiveWa">0</span>
+                    <span class="stat-label">WhatsApp Live</span>
+                  </div>
+                  <div class="stat-box">
+                    <span class="stat-num" id="statActiveIg">0</span>
+                    <span class="stat-label">Instagram Live</span>
+                  </div>
+                  <div class="stat-box">
+                    <span class="stat-num" id="statTotalMsgs">0</span>
+                    <span class="stat-label">Messages</span>
+                  </div>
+                </div>
+
+                <div class="item-list mt-12" id="adminUsersList">
+                  <div class="empty-state">Loading users...</div>
+                </div>
+              </article>
             </div>
           </div>
         </section>

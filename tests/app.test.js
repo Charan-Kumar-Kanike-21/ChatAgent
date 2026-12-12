@@ -360,6 +360,16 @@ test('Google Auth session enforcement, owner email lock, and PWA assets work cle
     const user2State = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: user2Cookie } }).then((r) => r.json());
     assert.deepEqual(user2State.filters.allowlist, []);
 
+    // Verify Admin Database Overview: first user (admin) sees all users without password_hash; second user gets 403
+    const adminOverview = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: regCookie } }).then((r) => r.json());
+    assert.equal(adminOverview.ok, true);
+    assert.equal(adminOverview.totalUsers, 2);
+    assert.equal(adminOverview.users.some((u) => u.email === 'owner@gmail.com' && u.role === 'admin'), true);
+    assert.equal(adminOverview.users.some((u) => 'password_hash' in u), false);
+
+    const nonAdminRes = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: user2Cookie } });
+    assert.equal(nonAdminRes.status, 403);
+
     // 7. Instagram OAuth redirect and disconnect flow
     await fetch(`${baseUrl}/api/instagram/config`, {
       method: 'POST',
