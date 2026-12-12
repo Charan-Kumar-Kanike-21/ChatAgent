@@ -64,7 +64,15 @@ export class UserWorkspaceManager {
       this._maybeMigrateLegacyData(wsDataDir);
     }
 
-    const store = new Store(wsDataDir);
+    const store = new Store(wsDataDir, {
+      onSave: (state) => {
+        if (this.auth?.db?.saveUserStore) {
+          Promise.resolve(this.auth.db.saveUserStore(cleanId, state)).catch((err) => {
+            console.warn('[Store] DB sync warning:', err?.message || err);
+          });
+        }
+      },
+    });
     const whatsapp = new WhatsAppConnector({ store, dataDir: store.dataDir });
     const instagram = new InstagramConnector({ store });
 
@@ -91,16 +99,48 @@ export class UserWorkspaceManager {
     instagram.on('message', (event) => emit('message', event));
     instagram.on('log', (entry) => emit('log', entry));
 
+    let hydrated = false;
+    let hydratePromise = null;
+    const ensureHydrated = async () => {
+      if (hydrated) return wsObj;
+      if (!hydratePromise) {
+        hydratePromise = (async () => {
+          try {
+            if (this.auth?.db?.getUserStore) {
+              const snap = await this.auth.db.getUserStore(cleanId);
+              if (snap) {
+                store.applySnapshot(snap);
+              }
+            }
+            hydrated = true;
+          } catch {
+            // Fall back to local store.json snapshot
+          }
+        })();
+      }
+      await hydratePromise;
+      return wsObj;
+    };
+
     const wsObj = {
       userId: cleanId,
       store,
       whatsapp,
       instagram,
       getFullState,
+      ensureHydrated,
     };
 
     this.workspaces.set(cleanId, wsObj);
     return wsObj;
+  }
+
+  async initAllWorkspaces() {
+    const ids = new Set(['default', ...this.auth.listAllUserIds()]);
+    for (const id of ids) {
+      const ws = this.getWorkspace(id);
+      await ws.ensureHydrated();
+    }
   }
 
   autoConnectSavedSessions() {

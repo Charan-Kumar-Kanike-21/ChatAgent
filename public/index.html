@@ -398,7 +398,10 @@
               </div>
 
               <div>
-                <div class="field-label mb-8">Detected Contacts — toggle ON/OFF</div>
+                <div class="card-head mb-8">
+                  <div class="field-label">Detected Contacts — toggle ON/OFF</div>
+                  <button type="button" class="btn btn-small btn-danger" id="clearContactsBtn">Clear</button>
+                </div>
                 <div class="contact-picker" id="contactPickerList">
                   <div class="empty-state">Contacts appear here once WhatsApp connects or a friend messages you.</div>
                 </div>
@@ -412,8 +415,11 @@
           <div class="inbox-layout" id="inboxLayout">
             <aside class="card inbox-sidebar">
               <div class="card-head">
-                <h3>Conversations</h3>
-                <span class="muted" id="convCount">0 chats</span>
+                <div>
+                  <h3>Conversations</h3>
+                  <span class="muted" id="convCount">0 chats</span>
+                </div>
+                <button type="button" class="btn btn-small btn-danger" id="clearInboxBtn">Clear History</button>
               </div>
               <div class="conv-list" id="convList">
                 <div class="empty-state">No conversations yet.</div>

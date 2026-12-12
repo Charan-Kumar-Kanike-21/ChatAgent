@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
+import { AppDatabase } from './db.js';
 
 const SESSION_COOKIE = 'chatagent_session';
 const STATE_COOKIE = 'chatagent_oauth_state';
@@ -70,59 +70,21 @@ function verifyPassword(password, storedHash) {
 }
 
 export class AuthManager {
-  constructor(dataDir) {
+  constructor(dataDir, { databaseUrl = process.env.DATABASE_URL || '' } = {}) {
     this.dataDir = dataDir;
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.filePath = path.join(this.dataDir, 'auth.json');
-    this.dbPath = path.join(this.dataDir, 'chatagent.db');
-    this.db = new DatabaseSync(this.dbPath);
-    this._initDb();
-    this.config = this._loadConfig();
-    this._migrateLegacyLocalAccount();
+    this.db = new AppDatabase({ dataDir: this.dataDir, databaseUrl });
+    this.dbPath = this.db.dbPath;
+    this.config = this._loadLocalConfig();
+    this._cachedUserCount = 0;
+    this._cachedAdminGrants = [];
+    this._cachedUserIds = [];
+    this._initialized = false;
   }
 
-  _initDb() {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS users (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        email TEXT NOT NULL UNIQUE,
-        password_hash TEXT,
-        google_sub TEXT,
-        picture TEXT,
-        role TEXT NOT NULL DEFAULT 'user',
-        created_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS admin_grants (
-        email TEXT PRIMARY KEY,
-        granted_by TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-    `);
-    // Safe migration for existing databases created before role column
-    const cols = this.db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
-    if (!cols.includes('role')) {
-      this.db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
-    }
-    // Enforce kanikecharankumar21@gmail.com as primary admin and demote unauthorized legacy admins
-    this._syncAdminRolesWithGrants();
-  }
-
-  _syncAdminRolesWithGrants() {
-    const grantedRows = this.db.prepare('SELECT email FROM admin_grants').all();
-    const allowedAdminSet = new Set([PRIMARY_ADMIN_EMAIL, ...grantedRows.map((r) => r.email.toLowerCase())]);
-    const allUsers = this.db.prepare('SELECT id, email, role FROM users').all();
-    for (const u of allUsers) {
-      const shouldBeAdmin = allowedAdminSet.has(String(u.email || '').toLowerCase());
-      const targetRole = shouldBeAdmin ? 'admin' : 'user';
-      if (u.role !== targetRole) {
-        this.db.prepare('UPDATE users SET role = ? WHERE id = ?').run(targetRole, u.id);
-      }
-    }
-  }
-
-  _loadConfig() {
-    const defaults = {
+  _defaultConfig() {
+    return {
       sessionSecret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
       googleClientId: process.env.GOOGLE_CLIENT_ID || '',
       googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
@@ -133,12 +95,14 @@ export class AuthManager {
       lockToFirstUser: false,
       localAccount: null,
     };
+  }
 
+  _loadLocalConfig() {
+    const defaults = this._defaultConfig();
     if (!fs.existsSync(this.filePath)) {
-      this._saveConfig(defaults);
+      this._saveLocalConfig(defaults);
       return defaults;
     }
-
     try {
       const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
       const merged = {
@@ -151,66 +115,121 @@ export class AuthManager {
           ? parsed.allowedEmails.map((e) => String(e).trim().toLowerCase()).filter(Boolean)
           : defaults.allowedEmails,
       };
-      if (!merged.sessionSecret) {
-        merged.sessionSecret = crypto.randomBytes(32).toString('hex');
-      }
+      if (!merged.sessionSecret) merged.sessionSecret = crypto.randomBytes(32).toString('hex');
       return merged;
     } catch {
-      this._saveConfig(defaults);
+      this._saveLocalConfig(defaults);
       return defaults;
     }
   }
 
-  _saveConfig(data = this.config) {
+  _saveLocalConfig(data = this.config) {
     fs.mkdirSync(this.dataDir, { recursive: true });
     const tmp = `${this.filePath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
     fs.renameSync(tmp, this.filePath);
   }
 
-  _migrateLegacyLocalAccount() {
+  async init() {
+    if (this._initialized) return;
+    await this.db.init();
+
+    // Load config from DB (important for ephemeral cloud disks + persistent Postgres)
+    const dbCfg = await this.db.getConfig('auth_config');
+    if (dbCfg && typeof dbCfg === 'object') {
+      this.config = {
+        ...this.config,
+        ...dbCfg,
+        sessionSecret: process.env.SESSION_SECRET || dbCfg.sessionSecret || this.config.sessionSecret,
+        googleClientId: process.env.GOOGLE_CLIENT_ID || dbCfg.googleClientId || this.config.googleClientId,
+        googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || dbCfg.googleClientSecret || this.config.googleClientSecret,
+        publicUrl: process.env.PUBLIC_URL || dbCfg.publicUrl || this.config.publicUrl,
+      };
+      this._saveLocalConfig(this.config);
+    } else {
+      await this.db.setConfig('auth_config', this.config);
+    }
+
+    await this._migrateLegacyLocalAccount();
+    await this._syncAdminRolesWithGrants();
+    await this._refreshCaches();
+    this._initialized = true;
+  }
+
+  async _refreshCaches() {
+    this._cachedUserCount = await this.db.getUserCount();
+    this._cachedAdminGrants = await this.db.listAdminGrants();
+    this._cachedUserIds = await this.db.listAllUserIdsAsc();
+  }
+
+  async _saveConfig(data = this.config) {
+    this._saveLocalConfig(data);
+    await this.db.setConfig('auth_config', data);
+  }
+
+  async _migrateLegacyLocalAccount() {
     const acc = this.config.localAccount;
     if (!acc?.email || !acc?.passwordHash) return;
-    const existing = this.getUserByEmail(acc.email);
+    const existing = await this.db.getUserByEmail(acc.email);
     if (!existing) {
       const id = `usr_${crypto.createHash('sha256').update(acc.email).digest('hex').slice(0, 16)}`;
       const combinedHash = `${acc.salt}:${acc.passwordHash}`;
-      this.db
-        .prepare(
-          'INSERT INTO users (id, name, email, password_hash, google_sub, picture, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        )
-        .run(id, acc.name || acc.email.split('@')[0], acc.email, combinedHash, '', '', Date.now());
+      const role = this._resolveRoleForNewUser(acc.email);
+      await this.db.insertUser({
+        id,
+        name: acc.name || acc.email.split('@')[0],
+        email: acc.email,
+        passwordHash: combinedHash,
+        googleSub: '',
+        picture: '',
+        role,
+        createdAt: Date.now(),
+      });
     }
     this.config.localAccount = null;
-    this._saveConfig();
+    await this._saveConfig();
   }
 
-  close() {
-    try {
-      this.db.close();
-    } catch {
-      // ignore close error
+  async _syncAdminRolesWithGrants() {
+    const grantedRows = await this.db.listAdminGrants();
+    this._cachedAdminGrants = grantedRows;
+    const allowedAdminSet = new Set([PRIMARY_ADMIN_EMAIL, ...grantedRows.map((r) => r.email.toLowerCase())]);
+    const allUsers = await this.db.listAllUsers();
+    for (const u of allUsers) {
+      const shouldBeAdmin = allowedAdminSet.has(String(u.email || '').toLowerCase());
+      const targetRole = shouldBeAdmin ? 'admin' : 'user';
+      if (u.role !== targetRole) {
+        await this.db.updateUserRoleById(u.id, targetRole);
+      }
     }
+  }
+
+  async close() {
+    await this.db.close();
   }
 
   getUserCount() {
-    const row = this.db.prepare('SELECT COUNT(*) AS count FROM users').get();
-    return Number(row?.count || 0);
+    return this._cachedUserCount;
   }
 
-  getUserByEmail(email) {
-    const clean = String(email || '').trim().toLowerCase();
-    if (!clean) return null;
-    return this.db.prepare('SELECT id, name, email, password_hash, google_sub, picture, role, created_at FROM users WHERE email = ?').get(clean) || null;
+  listAllUserIds() {
+    return this._cachedUserIds;
   }
 
-  getUserById(id) {
-    if (!id) return null;
-    return this.db.prepare('SELECT id, name, email, google_sub, picture, role, created_at FROM users WHERE id = ?').get(String(id)) || null;
+  isGoogleConfigured() {
+    return Boolean(this.config.googleClientId && this.config.googleClientSecret);
+  }
+
+  hasAnyUser() {
+    return this._cachedUserCount > 0;
+  }
+
+  isAuthActive() {
+    return this.isGoogleConfigured() || this.hasAnyUser();
   }
 
   _getAdminEmails() {
-    const granted = this.db.prepare('SELECT email FROM admin_grants').all().map((r) => r.email.toLowerCase());
+    const granted = this._cachedAdminGrants.map((r) => r.email.toLowerCase());
     const fromEnv = String(process.env.ADMIN_EMAILS || '')
       .split(',')
       .map((e) => e.trim().toLowerCase())
@@ -228,16 +247,16 @@ export class AuthManager {
     return String(user.email || '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
   }
 
-  isAdmin(user) {
+  async isAdmin(user) {
     if (!user) return false;
     const email = String(user.email || '').trim().toLowerCase();
     if (email && this._getAdminEmails().includes(email)) return true;
     const id = user.userId || user.id || user.sub;
-    const dbUser = id ? this.getUserById(id) : email ? this.getUserByEmail(email) : null;
+    const dbUser = id ? await this.db.getUserById(id) : email ? await this.db.getUserByEmail(email) : null;
     return dbUser?.role === 'admin';
   }
 
-  grantAdminByEmail(targetEmail, actorUser) {
+  async grantAdminByEmail(targetEmail, actorUser) {
     if (!this.isPrimaryAdmin(actorUser)) {
       const err = new Error(`Only ${PRIMARY_ADMIN_EMAIL} can grant admin access.`);
       err.statusCode = 403;
@@ -247,17 +266,15 @@ export class AuthManager {
     if (!isValidEmail(clean)) {
       throw new Error('Enter a valid email address.');
     }
-    if (clean === PRIMARY_ADMIN_EMAIL) {
-      return { email: clean, role: 'admin' };
+    if (clean !== PRIMARY_ADMIN_EMAIL) {
+      await this.db.upsertAdminGrant(clean, PRIMARY_ADMIN_EMAIL, Date.now());
+      await this.db.updateUserRoleByEmail(clean, 'admin');
     }
-    this.db
-      .prepare('INSERT OR REPLACE INTO admin_grants (email, granted_by, created_at) VALUES (?, ?, ?)')
-      .run(clean, PRIMARY_ADMIN_EMAIL, Date.now());
-    this.db.prepare("UPDATE users SET role = 'admin' WHERE email = ?").run(clean);
+    await this._refreshCaches();
     return { email: clean, role: 'admin' };
   }
 
-  revokeAdminByEmail(targetEmail, actorUser) {
+  async revokeAdminByEmail(targetEmail, actorUser) {
     if (!this.isPrimaryAdmin(actorUser)) {
       const err = new Error(`Only ${PRIMARY_ADMIN_EMAIL} can remove admin access.`);
       err.statusCode = 403;
@@ -267,53 +284,31 @@ export class AuthManager {
     if (clean === PRIMARY_ADMIN_EMAIL) {
       throw new Error(`Cannot remove primary admin (${PRIMARY_ADMIN_EMAIL}).`);
     }
-    this.db.prepare('DELETE FROM admin_grants WHERE email = ?').run(clean);
-    this.db.prepare("UPDATE users SET role = 'user' WHERE email = ?").run(clean);
+    await this.db.deleteAdminGrant(clean);
+    await this.db.updateUserRoleByEmail(clean, 'user');
+    await this._refreshCaches();
     return { email: clean, role: 'user' };
   }
 
   listGrantedAdminEmails() {
-    return this.db
-      .prepare('SELECT email, created_at FROM admin_grants ORDER BY created_at DESC')
-      .all()
-      .map((r) => ({ email: r.email, createdAt: r.created_at }));
+    return this._cachedAdminGrants;
   }
 
-  listUsersForAdmin() {
-    const rows = this.db
-      .prepare('SELECT id, name, email, role, password_hash, google_sub, created_at FROM users ORDER BY created_at DESC')
-      .all();
+  async listUsersForAdmin() {
+    const rows = await this.db.listAllUsers();
+    const adminEmails = this._getAdminEmails();
     return rows.map((r) => ({
       id: r.id,
       name: r.name,
       email: r.email,
-      role: this.isAdmin(r) ? 'admin' : 'user',
+      role: r.role === 'admin' || adminEmails.includes(r.email.toLowerCase()) ? 'admin' : 'user',
       isPrimaryAdmin: r.email.toLowerCase() === PRIMARY_ADMIN_EMAIL,
       authMethod: r.google_sub && r.password_hash ? 'Google + Email' : r.google_sub ? 'Google' : 'Email',
       createdAt: r.created_at,
     }));
   }
 
-  listAllUserIds() {
-    return this.db
-      .prepare('SELECT id FROM users ORDER BY created_at ASC')
-      .all()
-      .map((r) => r.id);
-  }
-
-  isGoogleConfigured() {
-    return Boolean(this.config.googleClientId && this.config.googleClientSecret);
-  }
-
-  hasAnyUser() {
-    return this.getUserCount() > 0;
-  }
-
-  isAuthActive() {
-    return this.isGoogleConfigured() || this.hasAnyUser();
-  }
-
-  registerUser({ name, email, password, confirmPassword }) {
+  async registerUser({ name, email, password, confirmPassword }) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanName = String(name || '').trim() || cleanEmail.split('@')[0];
 
@@ -330,7 +325,7 @@ export class AuthManager {
       throw new Error(`Registration is restricted for ${cleanEmail}.`);
     }
 
-    const existing = this.getUserByEmail(cleanEmail);
+    const existing = await this.db.getUserByEmail(cleanEmail);
     if (existing) {
       const err = new Error('An account with this email already exists. Please sign in.');
       err.statusCode = 409;
@@ -340,11 +335,17 @@ export class AuthManager {
     const id = `usr_${crypto.randomBytes(8).toString('hex')}`;
     const passwordHash = hashPassword(password);
     const role = this._resolveRoleForNewUser(cleanEmail);
-    this.db
-      .prepare(
-        'INSERT INTO users (id, name, email, password_hash, google_sub, picture, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      )
-      .run(id, cleanName, cleanEmail, passwordHash, '', '', role, Date.now());
+    await this.db.insertUser({
+      id,
+      name: cleanName,
+      email: cleanEmail,
+      passwordHash,
+      googleSub: '',
+      picture: '',
+      role,
+      createdAt: Date.now(),
+    });
+    await this._refreshCaches();
 
     return {
       id,
@@ -354,54 +355,87 @@ export class AuthManager {
       picture: '',
       role,
       isAdmin: role === 'admin',
+      isPrimaryAdmin: cleanEmail === PRIMARY_ADMIN_EMAIL,
     };
   }
 
-  authenticateLocalUser(email, password) {
+  async authenticateLocalUser(email, password) {
     const cleanEmail = String(email || '').trim().toLowerCase();
-    if (!isValidEmail(cleanEmail)) return null;
-    const row = this.getUserByEmail(cleanEmail);
-    if (!row || !row.password_hash) return null;
-    if (!verifyPassword(password, row.password_hash)) return null;
-    if (!this.isEmailAllowed(row.email)) return null;
+    if (!isValidEmail(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    const row = await this.db.getUserByEmail(cleanEmail);
+    if (!row) {
+      const err = new Error('No account found for this email. Switch to Create Account to register.');
+      err.statusCode = 401;
+      throw err;
+    }
+    if (!row.password_hash) {
+      const err = new Error('This account uses Google Sign-In. Click Continue with Google.');
+      err.statusCode = 401;
+      throw err;
+    }
+    if (!verifyPassword(password, row.password_hash)) {
+      const err = new Error('Incorrect password. Please try again.');
+      err.statusCode = 401;
+      throw err;
+    }
+    if (!this.isEmailAllowed(row.email)) {
+      const err = new Error(`Access is restricted for ${row.email}.`);
+      err.statusCode = 403;
+      throw err;
+    }
+    const isAdmin = await this.isAdmin(row);
     return {
       id: row.id,
       sub: row.id,
       email: row.email,
       name: row.name,
       picture: row.picture || '',
-      role: row.role || 'user',
-      isAdmin: this.isAdmin(row),
+      role: isAdmin ? 'admin' : 'user',
+      isAdmin,
+      isPrimaryAdmin: row.email.toLowerCase() === PRIMARY_ADMIN_EMAIL,
     };
   }
 
-  upsertGoogleUser({ sub, email, name, picture }) {
+  async upsertGoogleUser({ sub, email, name, picture }) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanName = String(name || cleanEmail.split('@')[0]).trim();
-    const existing = this.getUserByEmail(cleanEmail);
+    const existing = await this.db.getUserByEmail(cleanEmail);
 
     if (existing) {
-      this.db
-        .prepare('UPDATE users SET name = ?, google_sub = ?, picture = ? WHERE id = ?')
-        .run(existing.name || cleanName, String(sub || existing.google_sub || ''), String(picture || existing.picture || ''), existing.id);
+      await this.db.updateGoogleFields(existing.id, {
+        name: existing.name || cleanName,
+        googleSub: String(sub || existing.google_sub || ''),
+        picture: String(picture || existing.picture || ''),
+      });
+      const isAdmin = await this.isAdmin(existing);
       return {
         id: existing.id,
         sub: existing.id,
         email: existing.email,
         name: existing.name || cleanName,
         picture: picture || existing.picture || '',
-        role: existing.role || 'user',
-        isAdmin: this.isAdmin(existing),
+        role: isAdmin ? 'admin' : 'user',
+        isAdmin,
+        isPrimaryAdmin: existing.email.toLowerCase() === PRIMARY_ADMIN_EMAIL,
+        existedBefore: true,
       };
     }
 
     const id = `usr_${crypto.randomBytes(8).toString('hex')}`;
     const role = this._resolveRoleForNewUser(cleanEmail);
-    this.db
-      .prepare(
-        'INSERT INTO users (id, name, email, password_hash, google_sub, picture, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      )
-      .run(id, cleanName, cleanEmail, null, String(sub || ''), String(picture || ''), role, Date.now());
+    await this.db.insertUser({
+      id,
+      name: cleanName,
+      email: cleanEmail,
+      passwordHash: null,
+      googleSub: String(sub || ''),
+      picture: String(picture || ''),
+      role,
+      createdAt: Date.now(),
+    });
+    await this._refreshCaches();
 
     return {
       id,
@@ -411,10 +445,12 @@ export class AuthManager {
       picture: picture || '',
       role,
       isAdmin: role === 'admin',
+      isPrimaryAdmin: cleanEmail === PRIMARY_ADMIN_EMAIL,
+      existedBefore: false,
     };
   }
 
-  updateConfig(patch = {}) {
+  async updateConfig(patch = {}) {
     if (typeof patch.googleClientId === 'string') {
       this.config.googleClientId = patch.googleClientId.trim();
     }
@@ -437,13 +473,14 @@ export class AuthManager {
     if (typeof patch.lockToFirstUser === 'boolean') {
       this.config.lockToFirstUser = patch.lockToFirstUser;
     }
-    this._saveConfig();
+    await this._saveConfig();
     return this.getPublicConfig();
   }
 
   getPublicConfig(req = null) {
     const origin = req ? getRequestOrigin(req, this.config.publicUrl) : this.config.publicUrl || 'http://localhost:3847';
     return {
+      dbMode: this.db.mode,
       googleConfigured: this.isGoogleConfigured(),
       hasAnyUser: this.hasAnyUser(),
       userCount: this.getUserCount(),
@@ -536,7 +573,7 @@ export class AuthManager {
   createRouter({ onUserCreated, onLogout } = {}) {
     const router = express.Router();
 
-    router.get('/status', (req, res) => {
+    router.get('/status', async (req, res) => {
       const user = this.getSessionFromRequest(req);
       res.json({
         authenticated: Boolean(user),
@@ -546,7 +583,7 @@ export class AuthManager {
               email: user.email,
               name: user.name,
               picture: user.picture,
-              isAdmin: this.isAdmin(user),
+              isAdmin: await this.isAdmin(user),
               isPrimaryAdmin: this.isPrimaryAdmin(user),
             }
           : null,
@@ -554,7 +591,7 @@ export class AuthManager {
       });
     });
 
-    router.post('/setup', (req, res) => {
+    router.post('/setup', async (req, res) => {
       const user = this.getSessionFromRequest(req);
       if (this.isGoogleConfigured() && !user) {
         return res.status(401).json({ ok: false, error: 'Sign in first to update OAuth settings.' });
@@ -563,7 +600,7 @@ export class AuthManager {
       if (!this.isGoogleConfigured() && (!googleClientId || !googleClientSecret)) {
         return res.status(400).json({ ok: false, error: 'Both Google Client ID and Client Secret are required.' });
       }
-      const updated = this.updateConfig({
+      const updated = await this.updateConfig({
         googleClientId,
         googleClientSecret,
         allowedEmail,
@@ -574,11 +611,11 @@ export class AuthManager {
       return res.json({ ok: true, ...updated });
     });
 
-    const handleRegister = (req, res) => {
+    const handleRegister = async (req, res) => {
       try {
         const { name, email, password, confirmPassword } = req.body || {};
-        const user = this.registerUser({ name, email, password, confirmPassword });
-        if (typeof onUserCreated === 'function') onUserCreated(user);
+        const user = await this.registerUser({ name, email, password, confirmPassword });
+        if (typeof onUserCreated === 'function') await onUserCreated(user);
         this.setSessionCookie(res, req, user);
         return res.status(201).json({ ok: true, user, ...this.getPublicConfig(req) });
       } catch (err) {
@@ -586,14 +623,15 @@ export class AuthManager {
       }
     };
 
-    const handleLogin = (req, res) => {
-      const { email, password } = req.body || {};
-      const user = this.authenticateLocalUser(email, password);
-      if (!user) {
-        return res.status(401).json({ ok: false, error: 'Invalid email or password.' });
+    const handleLogin = async (req, res) => {
+      try {
+        const { email, password } = req.body || {};
+        const user = await this.authenticateLocalUser(email, password);
+        this.setSessionCookie(res, req, user);
+        return res.json({ ok: true, user, ...this.getPublicConfig(req) });
+      } catch (err) {
+        return res.status(err.statusCode || 401).json({ ok: false, error: err.message });
       }
-      this.setSessionCookie(res, req, user);
-      return res.json({ ok: true, user, ...this.getPublicConfig(req) });
     };
 
     router.post('/register', handleRegister);
@@ -676,20 +714,17 @@ export class AuthManager {
 
         const email = String(profile.email).trim().toLowerCase();
         if (!this.isEmailAllowed(email)) {
-          return res.redirect(
-            '/?auth_error=' + encodeURIComponent(`Access denied for ${email}.`)
-          );
+          return res.redirect('/?auth_error=' + encodeURIComponent(`Access denied for ${email}.`));
         }
 
-        const existedBefore = Boolean(this.getUserByEmail(email));
-        const user = this.upsertGoogleUser({
+        const user = await this.upsertGoogleUser({
           sub: profile.sub,
           email,
           name: profile.name || email.split('@')[0],
           picture: profile.picture || '',
         });
-        if (!existedBefore && typeof onUserCreated === 'function') {
-          onUserCreated(user);
+        if (!user.existedBefore && typeof onUserCreated === 'function') {
+          await onUserCreated(user);
         }
 
         this.setSessionCookie(res, req, user);

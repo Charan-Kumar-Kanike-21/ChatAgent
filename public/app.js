@@ -381,11 +381,11 @@ function renderFilters() {
   for (const c of appState.contacts || []) {
     if (!c.isGroup) combined.set(c.key, c);
   }
-  for (const c of appState.conversations || []) {
-    if (c.platform !== 'simulator') combined.set(c.key, c);
-  }
 
   const rows = [...combined.values()];
+  if ($('clearContactsBtn')) {
+    $('clearContactsBtn').disabled = rows.length === 0;
+  }
   if (!rows.length) {
     picker.innerHTML = '<div class="empty-state">Contacts appear here once WhatsApp connects or a friend messages you.</div>';
   } else {
@@ -425,6 +425,9 @@ function renderFilters() {
 function renderInbox() {
   const convs = appState.conversations || [];
   $('convCount').textContent = `${convs.length} chat${convs.length === 1 ? '' : 's'}`;
+  if ($('clearInboxBtn')) {
+    $('clearInboxBtn').disabled = convs.length === 0;
+  }
   const list = $('convList');
 
   if (!convs.length) {
@@ -974,6 +977,22 @@ function bindEvents() {
     const list = $('filterBlockInput').value.split(',').map((x) => x.trim()).filter(Boolean);
     await api('/api/filters', 'POST', { mode: 'blocklist', blocklist: list });
     showToast('Blocklist updated');
+  });
+
+  $('clearContactsBtn').addEventListener('click', async () => {
+    await api('/api/contacts', 'DELETE');
+    if (appState) appState.contacts = [];
+    renderFilters();
+    showToast('Detected contacts cleared');
+  });
+
+  $('clearInboxBtn').addEventListener('click', async () => {
+    await api('/api/chats', 'DELETE');
+    selectedChatKey = null;
+    $('inboxLayout').classList.remove('mobile-chat-open');
+    if (appState) appState.conversations = [];
+    renderInbox();
+    showToast('Inbox history cleared');
   });
 
   // Thread controls

@@ -9,6 +9,8 @@ services:
         value: 3847
       - key: DATA_DIR
         value: /tmp/chatagent-data
+      - key: DATABASE_URL
+        sync: false
       - key: SESSION_SECRET
         generateValue: true
       - key: PUBLIC_URL

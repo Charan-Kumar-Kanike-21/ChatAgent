@@ -38,16 +38,33 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
   // Initialize default workspace for single-user / test compatibility
   const defaultWs = manager.getWorkspace('default');
 
+  let initPromise = null;
+  const ensureReady = async () => {
+    if (!initPromise) {
+      initPromise = (async () => {
+        await auth.init();
+        await manager.initAllWorkspaces();
+      })();
+    }
+    await initPromise;
+  };
+
   const isAuthRequired = () => (requireAuth === 'auto' ? auth.isAuthActive() : Boolean(requireAuth));
 
-  const getWsForReq = (req) => {
+  const getWsForReq = async (req) => {
+    await ensureReady();
     const userId = req?.authUser?.userId || req?.authUser?.sub;
-    if (userId) return manager.getWorkspace(userId);
-    const allUsers = auth.listAllUserIds();
-    if (allUsers.length > 0 && isAuthRequired()) {
-      return manager.getWorkspace(allUsers[0]);
+    let wsObj;
+    if (userId) {
+      wsObj = manager.getWorkspace(userId);
+    } else {
+      const allUsers = auth.listAllUserIds();
+      wsObj = allUsers.length > 0 && isAuthRequired()
+        ? manager.getWorkspace(allUsers[0])
+        : defaultWs;
     }
-    return defaultWs;
+    await wsObj.ensureHydrated();
+    return wsObj;
   };
 
   const app = express();
@@ -73,36 +90,56 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
 
   const server = http.createServer(app);
 
-  server.on('upgrade', (req, socket, head) => {
-    const urlPath = (req.url || '').split('?')[0];
-    if (urlPath !== '/ws') {
+  server.on('upgrade', async (req, socket, head) => {
+    try {
+      await ensureReady();
+      const urlPath = (req.url || '').split('?')[0];
+      if (urlPath !== '/ws') {
+        socket.destroy();
+        return;
+      }
+      const session = auth.getSessionFromRequest(req);
+      if (isAuthRequired() && !session) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      req.authUser = session;
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    } catch {
       socket.destroy();
-      return;
     }
-    const session = auth.getSessionFromRequest(req);
-    if (isAuthRequired() && !session) {
-      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-    req.authUser = session;
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws, req);
-    });
   });
 
-  wss.on('connection', (ws, req) => {
-    const workspace = getWsForReq(req);
-    ws.userId = workspace.userId;
-    ws.send(JSON.stringify({ type: 'init', payload: workspace.getFullState() }));
+  wss.on('connection', async (ws, req) => {
+    try {
+      const workspace = await getWsForReq(req);
+      ws.userId = workspace.userId;
+      ws.send(JSON.stringify({ type: 'init', payload: workspace.getFullState() }));
+    } catch {
+      ws.close();
+    }
+  });
+
+  // Ensure DB & workspaces are ready before handling auth/API routes
+  app.use(['/auth', '/api'], async (_req, _res, next) => {
+    try {
+      await ensureReady();
+      return next();
+    } catch (err) {
+      return next(err);
+    }
   });
 
   // Auth Routes (public)
   app.use(
     '/auth',
     auth.createRouter({
-      onUserCreated: (user) => {
-        manager.getWorkspace(user.id);
+      onUserCreated: async (user) => {
+        const wsObj = manager.getWorkspace(user.id);
+        await wsObj.ensureHydrated();
       },
       onLogout: (user) => {
         const uid = user?.userId || user?.sub;
@@ -120,62 +157,67 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
   );
 
   // Per-user public Meta Webhook route: /api/instagram/u/:userId/webhook
-  app.use('/api/instagram/u/:userId', (req, res, next) => {
+  app.use('/api/instagram/u/:userId', async (req, res, next) => {
     const wsObj = manager.getWorkspace(req.params.userId);
+    await wsObj.ensureHydrated();
     return wsObj.instagram.createRouter()(req, res, next);
   });
 
   // Instagram Routes (webhook is verified by Meta token/signature; OAuth & management require user session)
-  app.use('/api/instagram', (req, res, next) => {
+  app.use('/api/instagram', async (req, res, next) => {
     if (req.path === '/webhook') {
       const targetUserId = auth.listAllUserIds()[0] || 'default';
-      return manager.getWorkspace(targetUserId).instagram.createRouter()(req, res, next);
+      const wsObj = manager.getWorkspace(targetUserId);
+      await wsObj.ensureHydrated();
+      return wsObj.instagram.createRouter()(req, res, next);
     }
     if (isAuthRequired()) {
       const user = auth.getSessionFromRequest(req);
       if (!user) return res.status(401).json({ ok: false, error: 'Authentication required' });
       req.authUser = user;
     }
-    const wsObj = getWsForReq(req);
+    const wsObj = await getWsForReq(req);
     return wsObj.instagram.createRouter()(req, res, next);
   });
 
   // Protect all remaining /api/* routes
-  app.use('/api', (req, res, next) => {
+  app.use('/api', async (req, res, next) => {
     if (isAuthRequired()) {
       const user = auth.getSessionFromRequest(req);
       if (!user) return res.status(401).json({ ok: false, error: 'Authentication required' });
       req.authUser = user;
     }
-    req.workspace = getWsForReq(req);
+    req.workspace = await getWsForReq(req);
     return next();
   });
 
   // State & Settings
-  app.get('/api/state', (req, res) => {
+  app.get('/api/state', async (req, res) => {
     const wsObj = req.workspace;
     const state = wsObj.getFullState();
     state.instagramWebhookUrl = wsObj.userId !== 'default'
       ? `/api/instagram/u/${wsObj.userId}/webhook`
       : '/api/instagram/webhook';
-    state.isAdmin = req.authUser ? auth.isAdmin(req.authUser) : false;
+    state.isAdmin = req.authUser ? await auth.isAdmin(req.authUser) : false;
     state.isPrimaryAdmin = req.authUser ? auth.isPrimaryAdmin(req.authUser) : false;
     res.json(state);
   });
 
   // Admin Database & User Usage Overview (Admin/Owner Only)
-  app.get('/api/admin/overview', (req, res) => {
-    if (isAuthRequired() && !auth.isAdmin(req.authUser)) {
+  app.get('/api/admin/overview', async (req, res) => {
+    if (isAuthRequired() && !(await auth.isAdmin(req.authUser))) {
       return res.status(403).json({ ok: false, error: 'Admin access required.' });
     }
-    const dbUsers = auth.listUsersForAdmin();
+    const dbUsers = await auth.listUsersForAdmin();
     let activeWhatsapp = 0;
     let activeInstagram = 0;
     let totalChats = 0;
     let totalMessages = 0;
 
-    const users = dbUsers.map((u) => {
+    const users = [];
+    for (const u of dbUsers) {
       const uWs = manager.getWorkspace(u.id);
+      await uWs.ensureHydrated();
       const waStatus = uWs.whatsapp.getStatus().status;
       const igStatus = uWs.instagram.getStatus().status;
       const convs = Object.values(uWs.store.state.conversations || {});
@@ -187,15 +229,15 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
       totalChats += chatsCount;
       totalMessages += messagesCount;
 
-      return {
+      users.push({
         ...u,
         whatsappStatus: waStatus,
         instagramStatus: igStatus,
         selectedFriendsCount: (uWs.store.state.filters?.allowlist || []).length,
         chatsCount,
         messagesCount,
-      };
-    });
+      });
+    }
 
     return res.json({
       ok: true,
@@ -212,13 +254,13 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
   });
 
   // Grant or revoke admin role by email (Strictly only kanikecharankumar21@gmail.com)
-  app.post('/api/admin/admins', (req, res) => {
+  app.post('/api/admin/admins', async (req, res) => {
     try {
       const { email, action = 'grant' } = req.body || {};
       const result =
         action === 'revoke'
-          ? auth.revokeAdminByEmail(email, req.authUser)
-          : auth.grantAdminByEmail(email, req.authUser);
+          ? await auth.revokeAdminByEmail(email, req.authUser)
+          : await auth.grantAdminByEmail(email, req.authUser);
       res.json({ ok: true, ...result, grantedAdmins: auth.listGrantedAdminEmails() });
     } catch (err) {
       res.status(err.statusCode || 400).json({ ok: false, error: err.message });
@@ -405,6 +447,20 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
     }
   });
 
+  app.delete('/api/contacts', (req, res) => {
+    const wsObj = req.workspace;
+    wsObj.store.clearContacts();
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/chats', (req, res) => {
+    const wsObj = req.workspace;
+    wsObj.store.clearAllConversations();
+    broadcastToUser(wsObj.userId, 'state_sync', wsObj.getFullState());
+    res.json({ ok: true });
+  });
+
   app.delete('/api/chats/:platform/:chatId', (req, res) => {
     const wsObj = req.workspace;
     wsObj.store.clearConversation(req.params.platform, decodeURIComponent(req.params.chatId));
@@ -465,8 +521,9 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
     store: defaultWs.store,
     whatsapp: defaultWs.whatsapp,
     instagram: defaultWs.instagram,
-    start: () =>
-      new Promise((resolve) => {
+    start: async () => {
+      await ensureReady();
+      return new Promise((resolve) => {
         server.listen(port, () => {
           const addr = server.address();
           if (autoConnectWhatsapp) {
@@ -474,10 +531,11 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR, port = 3847, autoC
           }
           resolve(typeof addr === 'object' && addr ? addr.port : port);
         });
-      }),
+      });
+    },
     stop: async () => {
       await manager.stopAll();
-      auth.close();
+      await auth.close();
       await new Promise((resolve) => server.close(resolve));
     },
   };

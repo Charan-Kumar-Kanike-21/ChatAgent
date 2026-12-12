@@ -221,6 +221,20 @@ test('Server HTTP API, Simulator, and Instagram Webhook verification work end-to
     });
     const igPausedData = await igPaused.json();
     assert.equal(igPausedData.result.replied, false);
+
+    // Clear detected contacts and clear inbox history
+    const stateBeforeClear = await fetch(`${baseUrl}/api/state`).then((r) => r.json());
+    assert.ok(stateBeforeClear.conversations.length >= 1);
+    assert.ok(stateBeforeClear.contacts.length >= 1);
+
+    const clearContactsRes = await fetch(`${baseUrl}/api/contacts`, { method: 'DELETE' });
+    assert.equal(clearContactsRes.status, 200);
+    const clearChatsRes = await fetch(`${baseUrl}/api/chats`, { method: 'DELETE' });
+    assert.equal(clearChatsRes.status, 200);
+
+    const stateAfterClear = await fetch(`${baseUrl}/api/state`).then((r) => r.json());
+    assert.equal(stateAfterClear.contacts.length, 0);
+    assert.equal(stateAfterClear.conversations.length, 0);
   } finally {
     await srv.stop();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -429,6 +443,70 @@ test('Google Auth session enforcement, owner email lock, and PWA assets work cle
     });
     assert.equal(igOAuth.status, 302);
     assert.ok(igOAuth.headers.get('location')?.includes('api.instagram.com') || igOAuth.headers.get('location')?.includes('instagram.com/oauth/authorize'));
+  } finally {
+    await srv.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Account registration, logout/re-login, and workspace state persist across server restarts', async () => {
+  const dir = makeTmpDir();
+  let srv = createAppServer({ dataDir: dir, port: 0, requireAuth: 'auto' });
+  let port = await srv.start();
+  let baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // User 1 registers
+    const r1 = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Alice',
+        email: 'alice@gmail.com',
+        password: 'alicePassword1',
+        confirmPassword: 'alicePassword1',
+      }),
+    });
+    assert.equal(r1.status, 201);
+    const c1 = r1.headers.get('set-cookie').split(';')[0];
+
+    // User 1 saves a friend, then logs out
+    await fetch(`${baseUrl}/api/filters/toggle-friend`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: c1 },
+      body: JSON.stringify({ identifier: '919988776655', enabled: true }),
+    });
+    await fetch(`${baseUrl}/auth/logout`, { method: 'POST', headers: { Cookie: c1 } });
+
+    // User 2 can also register immediately (multi-user open by default)
+    const r2 = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bob',
+        email: 'bob@gmail.com',
+        password: 'bobPassword2',
+        confirmPassword: 'bobPassword2',
+      }),
+    });
+    assert.equal(r2.status, 201);
+
+    // Stop server completely and start a fresh instance on the same dataDir
+    await srv.stop();
+    srv = createAppServer({ dataDir: dir, port: 0, requireAuth: 'auto' });
+    port = await srv.start();
+    baseUrl = `http://127.0.0.1:${port}`;
+
+    // Alice logs back in with her original credentials after restart
+    const reLogin = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'alice@gmail.com', password: 'alicePassword1' }),
+    });
+    assert.equal(reLogin.status, 200);
+    const reCookie = reLogin.headers.get('set-cookie').split(';')[0];
+    const aliceState = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: reCookie } }).then((r) => r.json());
+    assert.ok(aliceState.filters.allowlist.includes('919988776655'));
   } finally {
     await srv.stop();
     fs.rmSync(dir, { recursive: true, force: true });

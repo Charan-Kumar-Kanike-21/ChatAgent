@@ -128,18 +128,26 @@ function phonesMatch(a, b) {
 }
 
 export class Store {
-  constructor(dataDir = DEFAULT_DATA_DIR) {
+  constructor(dataDir = DEFAULT_DATA_DIR, { onSave = null } = {}) {
     this.dataDir = dataDir;
     this.filePath = path.join(this.dataDir, 'store.json');
     this.state = createDefaultState();
     this._writeQueue = Promise.resolve();
+    this._onSave = onSave;
     this.load();
+  }
+
+  applySnapshot(parsed) {
+    if (parsed && typeof parsed === 'object') {
+      this.state = mergeDeep(createDefaultState(), parsed);
+      this.saveSync({ skipRemote: true });
+    }
   }
 
   load() {
     fs.mkdirSync(this.dataDir, { recursive: true });
     if (!fs.existsSync(this.filePath)) {
-      this.saveSync();
+      this.saveSync({ skipRemote: true });
       return;
     }
     try {
@@ -154,15 +162,18 @@ export class Store {
         // ignore backup failure
       }
       this.state = createDefaultState();
-      this.saveSync();
+      this.saveSync({ skipRemote: true });
     }
   }
 
-  saveSync() {
+  saveSync({ skipRemote = false } = {}) {
     fs.mkdirSync(this.dataDir, { recursive: true });
     const tmp = `${this.filePath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
     fs.renameSync(tmp, this.filePath);
+    if (!skipRemote && typeof this._onSave === 'function') {
+      Promise.resolve(this._onSave(this.state)).catch(() => {});
+    }
   }
 
   save() {
@@ -593,9 +604,20 @@ export class Store {
   clearConversation(platform, chatId) {
     const key = this.chatKey(platform, chatId);
     if (this.state.conversations[key]) {
-      this.state.conversations[key].messages = [];
+      delete this.state.conversations[key];
       this.save();
     }
+  }
+
+  clearAllConversations() {
+    this.state.conversations = {};
+    this.state.activityLog = [];
+    this.save();
+  }
+
+  clearContacts() {
+    this.state.contacts = {};
+    this.save();
   }
 }
 
