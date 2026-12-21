@@ -26,3 +26,9 @@ Open `http://localhost:3847` in your browser (or via an HTTPS tunnel such as `np
 ```bash
 npm test
 ```
+
+
+## Link For Installing (for both on mobiles and laptops)
+```bash
+https://chatagent-vf4t.onrender.com
+```
